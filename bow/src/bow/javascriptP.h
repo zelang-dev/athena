@@ -90,6 +90,7 @@ struct QJS_Info {
 	char *js_buf;
 	char *js_script;
 	HtmlDom_t *dom_root;
+	HtmlDom_t *last_hover_node;  /* last node under the pointer — for mouseover/mouseout */
 	bow_t web;
 	JSContext *ctx;
 	JSRuntime *rt;

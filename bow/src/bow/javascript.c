@@ -721,10 +721,9 @@ static void dispatch_mouse_event(JSContext *ctx, HtmlDom_t *target, const char *
 	JS_FreeValue(ctx, ev_obj);
 }
 
-void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev, Boolean *cont) {
+void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev) {
 	(void)w;
 	(void)data;
-	(void)cont;
 	if (ev->type == ButtonPress) {
 		int mx = ev->xbutton.x, my = ev->xbutton.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
@@ -742,10 +741,33 @@ void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev, Boolean *cont) {
 				dispatch_mouse_event(gl_ctx.ctx, target, "click", mx, my, ev->xbutton.button);
 		}
 	} else if (ev->type == MotionNotify) {
-		int mx = ev->xbutton.x, my = ev->xbutton.y;
+		int mx = ev->xmotion.x, my = ev->xmotion.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
-		if (target && gl_ctx.ctx) {
-			dispatch_mouse_event(gl_ctx.ctx, target, "mousemove", mx, my, 0);
+		if (gl_ctx.ctx) {
+			/* mouseover / mouseout — dispatch when hovered node changes */
+			if (target != gl_ctx.last_hover_node) {
+				if (gl_ctx.last_hover_node)
+					dispatch_mouse_event(gl_ctx.ctx, gl_ctx.last_hover_node, "mouseout",  mx, my, 0);
+				if (target)
+					dispatch_mouse_event(gl_ctx.ctx, target, "mouseover", mx, my, 0);
+				gl_ctx.last_hover_node = target;
+			}
+
+			/* mousemove always fires on current target */
+			if (target) {
+				dispatch_mouse_event(gl_ctx.ctx, target, "mousemove", mx, my, 0);
+			} else if (gl_ctx.dom_root) {
+				/* Also bubble mousemove up to document listeners (registered on dom_root) */
+				JSValue ev_obj = JS_NewObject(gl_ctx.ctx);
+				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "type",    JS_NewString(gl_ctx.ctx, "mousemove"));
+				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "clientX", JS_NewInt32(gl_ctx.ctx, mx));
+				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "clientY", JS_NewInt32(gl_ctx.ctx, my));
+				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "pageX",   JS_NewInt32(gl_ctx.ctx, mx));
+				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "pageY",   JS_NewInt32(gl_ctx.ctx, my + gl_ctx.scroll_offset_y));
+				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "bubbles", JS_TRUE);
+				dispatch_dom_event_internal(gl_ctx.ctx, gl_ctx.dom_root, "mousemove", ev_obj);
+				JS_FreeValue(gl_ctx.ctx, ev_obj);
+			}
 		}
 	}
 }
@@ -924,8 +946,27 @@ void qjs_fire_onload(bow_t web) {
 
 	ctx = web->qjs->ctx;
 	global = JS_GetGlobalObject(ctx);
-	onload_fn = JS_GetPropertyStr(ctx, global, "onload");
 
+	/* 1. Fire DOMContentLoaded on document */
+	{
+		JSValue doc_obj = JS_GetPropertyStr(ctx, global, "document");
+		if (JS_IsObject(doc_obj)) {
+			HtmlDom_t *doc_node = (HtmlDom_t *)JS_GetOpaque(doc_obj, gl_ctx.js_class_id);
+			if (doc_node) {
+				JSValue dce_obj = JS_NewObject(ctx);
+				JS_SetPropertyStr(ctx, dce_obj, "type",      JS_NewString(ctx, "DOMContentLoaded"));
+				JS_SetPropertyStr(ctx, dce_obj, "bubbles",   JS_TRUE);
+				JS_SetPropertyStr(ctx, dce_obj, "cancelable",JS_FALSE);
+				JS_SetPropertyStr(ctx, dce_obj, "target",    JS_DupValue(ctx, doc_obj));
+				dispatch_dom_event_internal(ctx, doc_node, "DOMContentLoaded", dce_obj);
+				JS_FreeValue(ctx, dce_obj);
+			}
+		}
+		JS_FreeValue(ctx, doc_obj);
+	}
+
+	/* 2. Fire window.onload */
+	onload_fn = JS_GetPropertyStr(ctx, global, "onload");
 	if (JS_IsFunction(ctx, onload_fn)) {
 		ret = JS_Call(ctx, onload_fn, global, 0, NULL);
 		if (JS_IsException(ret)) {
@@ -933,8 +974,40 @@ void qjs_fire_onload(bow_t web) {
 		}
 		JS_FreeValue(ctx, ret);
 	}
-
 	JS_FreeValue(ctx, onload_fn);
+
+	/* 3. Fire window addEventListener("load") listeners */
+	{
+		JSValue win_listeners_js = JS_GetPropertyStr(ctx, global, "_winListeners");
+		if (JS_IsObject(win_listeners_js)) {
+			JSValue load_list = JS_GetPropertyStr(ctx, win_listeners_js, "load");
+#if defined(USE_QUICKJS_NG) || defined(QUICKJS_NG)
+			if (JS_IsArray(load_list))
+#else
+			if (JS_IsArray(ctx, load_list))
+#endif
+ 			{
+				JSValue len_val = JS_GetPropertyStr(ctx, load_list, "length");
+				uint32_t len = 0;
+				JS_ToUint32(ctx, &len, len_val);
+				JS_FreeValue(ctx, len_val);
+				uint32_t i;
+				for (i = 0; i < len; i++) {
+					JSValue fn = JS_GetPropertyUint32(ctx, load_list, i);
+					if (JS_IsFunction(ctx, fn)) {
+						JSValue r2 = JS_Call(ctx, fn, global, 0, NULL);
+						if (JS_IsException(r2))
+							dump_js_exception(ctx, "window load listener", r2);
+						JS_FreeValue(ctx, r2);
+					}
+					JS_FreeValue(ctx, fn);
+				}
+			}
+			JS_FreeValue(ctx, load_list);
+		}
+		JS_FreeValue(ctx, win_listeners_js);
+	}
+
 	JS_FreeValue(ctx, global);
 
 	while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &pctx) > 0)
@@ -2870,8 +2943,8 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"    if (typeof doc.characterSet !== 'string') doc.characterSet = 'UTF-8';\n"
 		"    if (!doc.defaultView) doc.defaultView = g;\n"
 		"    if (!doc.location) doc.location = g.location;\n"
-		"    if (typeof doc.write !== 'function') doc.write = function() {};\n"
-		"    if (typeof doc.writeln !== 'function') doc.writeln = function() {};\n"
+		"    if (typeof doc.write !== 'function') doc.write = function() { /* native */ };\n"
+		"    if (typeof doc.writeln !== 'function') doc.writeln = function() { /* native */ };\n"
 		"    if (!doc.forms) doc.forms = [];\n"
 		"    if (!doc.images) doc.images = [];\n"
 		"    if (!doc.links) doc.links = [];\n"
@@ -3136,6 +3209,81 @@ static void qjs_proto_init(JSContext *ctx, JSRuntime *rt) {
 	JS_SetClassProto(ctx, gl_ctx.js_class_id, proto);
 }
 
+/*
+ * document.write() / document.writeln()
+ * Appends HTML text into the document body and schedules a repaint.
+ * All arguments are coerced to string and concatenated.
+ */
+static JSValue js_document_write(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	bow_t web = (bow_t)JS_GetContextOpaque(ctx);
+	size_t total = 0;
+	int i;
+
+	(void)this_val;
+
+	for (i = 0; i < argc; i++) {
+		size_t len = 0;
+		const char *s = JS_ToCStringLen(ctx, &len, argv[i]);
+		if (s) {
+			total += len + 1;
+			JS_FreeCString(ctx, s);
+		}
+	}
+
+	if (total == 0)
+		return JS_UNDEFINED;
+
+	char *buf = (char *)malloc(total + 2);
+	if (!buf)
+		return JS_EXCEPTION;
+	buf[0] = '\0';
+
+	for (i = 0; i < argc; i++) {
+		const char *s = JS_ToCString(ctx, argv[i]);
+		if (s) {
+			strcat(buf, s);
+			JS_FreeCString(ctx, s);
+		}
+		if (i < argc - 1)
+			strcat(buf, " ");
+	}
+
+	/* Find the body node in the live DOM and append parsed HTML */
+	HtmlDom_t *body = NULL;
+	if (gl_ctx.dom_root) {
+		HtmlNodeList *bodies = dom_get_elements_by_tag_id(gl_ctx.dom_root, TAG_BODY);
+		if (bodies && bodies->count > 0)
+			body = bodies->items[0];
+		if (bodies)
+			dom_node_list_free(bodies);
+	}
+	if (!body)
+		body = gl_ctx.dom_root;
+
+	if (body)
+		dom_set_inner_html(body, buf);
+
+	free(buf);
+
+	/* Repaint so visible output updates */
+	if (web && web->active_html)
+		HTMLRepaintFromDOM((HTMLInfo)web->active_html);
+
+	return JS_UNDEFINED;
+}
+
+static JSValue js_document_writeln(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	JSValue r = js_document_write(ctx, this_val, argc, argv);
+	if (!JS_IsException(r))
+		JS_FreeValue(ctx, r);
+	/* Append a line break */
+	JSValue br = JS_NewString(ctx, "<br>");
+	JSValue brs[1] = { br };
+	r = js_document_write(ctx, this_val, 1, brs);
+	JS_FreeValue(ctx, br);
+	return r;
+}
+
 static void qjs_interfaces_set(JSContext *ctx, HtmlDom_t *root) {
 	bow_t web = (bow_t)JS_GetContextOpaque(ctx);
 	JSValue global = JS_GetGlobalObject(ctx);
@@ -3166,6 +3314,12 @@ static void qjs_interfaces_set(JSContext *ctx, HtmlDom_t *root) {
 		JS_NewCFunction(ctx, js_dom_create_comment, "createComment", 1));
 	JS_SetPropertyStr(ctx, doc_obj, "createDocumentFragment",
 		JS_NewCFunction(ctx, js_dom_create_document_fragment, "createDocumentFragment", 0));
+
+	/* document.write / document.writeln — real HTML injection */
+	JS_SetPropertyStr(ctx, doc_obj, "write",
+		JS_NewCFunction(ctx, js_document_write, "write", 1));
+	JS_SetPropertyStr(ctx, doc_obj, "writeln",
+		JS_NewCFunction(ctx, js_document_writeln, "writeln", 1));
 
 	JS_SetPropertyStr(ctx, global, "document", doc_obj);
 	JS_SetPropertyStr(ctx, global, "window", JS_DupValue(ctx, global));

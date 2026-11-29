@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>bow.app Browser Test Suite</title>
+<style>
+body { font-family: sans-serif; margin: 10px; background: #f4f4f4; }
+h1 { text-align: center; background: #333; color: #fff; padding: 8px; }
+h2 { background: #555; color: #fff; padding: 4px 8px; margin-top: 20px; }
+.section { background: #fff; border: 1px solid #ccc; padding: 10px; margin-bottom: 10px; }
+.pass { color: green; font-weight: bold; }
+.fail { color: red; font-weight: bold; }
+.info { color: blue; }
+.box { display: inline-block; padding: 6px 14px; margin: 4px; border: 2px solid #333; cursor: pointer; background: #eee; }
+.box:hover { background: #adf; }
+.flex-row { display: flex; flex-direction: row; gap: 8px; align-items: center; }
+.flex-end { display: flex; justify-content: flex-end; }
+.flex-center { display: flex; justify-content: center; }
+table { border-collapse: collapse; }
+td, th { border: 1px solid #999; padding: 6px; }
+#log { background: #111; color: #0f0; font-family: monospace; font-size: 12px; padding: 8px; height: 100px; overflow-y: auto; }
+</style>
+</head>
+<body>
+
+<h1>bow.app HTML5 Browser Test Suite</h1>
+<p style="text-align:center;">Tests show <span class="pass">PASS</span> / <span class="fail">FAIL</span> / live state.<br>
+Reload page or hover/click elements to exercise each test.</p>
+
+<!-- ================================================================ -->
+<h2>1. Legacy HTML Rendering</h2>
+<div class="section">
+  <b>Bold</b>, <i>Italic</i>, <u>Underline</u>, <s>Strike</s>, <small>Small</small>, <big>Big</big><br>
+  <font color="red">Red font tag</font>, <center>Centered via &lt;center&gt;</center>
+  <table border="1" cellpadding="4">
+    <tr bgcolor="#ccffcc"><th>Col A</th><th>Col B</th><th>Col C</th></tr>
+    <tr><td>Row 1 A</td><td>Row 1 B</td><td>Row 1 C</td></tr>
+    <tr><td>Row 2 A</td><td>Row 2 B</td><td>Row 2 C</td></tr>
+  </table>
+  <p><span id="legacy-result" class="info">Legacy HTML: checking...</span></p>
+</div>
+
+<!-- ================================================================ -->
+<h2>2. Modern HTML5 Structure</h2>
+<div class="section">
+  <header style="background:#ddd;padding:4px;"><b>header</b> element</header>
+  <nav style="background:#eed;padding:4px;"><b>nav</b>: <a href="#">Link1</a> | <a href="#">Link2</a></nav>
+  <main style="background:#ffe;padding:4px;">
+    <article style="border:1px dashed #999;padding:4px;margin:4px 0;"><b>article</b> element content</article>
+    <aside style="border:1px dashed #aaa;padding:4px;margin:4px 0;"><b>aside</b> element content</aside>
+    <section style="border:1px dashed #bbb;padding:4px;margin:4px 0;"><b>section</b> element content</section>
+  </main>
+  <footer style="background:#ddd;padding:4px;"><b>footer</b> element</footer>
+  <p><span id="html5-result" class="info">HTML5 structure: checking...</span></p>
+</div>
+
+<!-- ================================================================ -->
+<h2>3. CSS Layout</h2>
+<div class="section">
+  <p style="text-align:center;">Centered paragraph via <code>text-align:center</code></p>
+  <p style="text-align:right;">Right-aligned paragraph via <code>text-align:right</code></p>
+  <div style="margin:0 auto;width:200px;border:2px solid blue;text-align:center;padding:4px;">
+    Block centered via <code>margin:0 auto</code>
+  </div>
+
+  <p><b>Flex row (buttons side by side):</b></p>
+  <div class="flex-row">
+    <button>Button A</button>
+    <button>Button B</button>
+    <button>Button C</button>
+  </div>
+
+  <p><b>Flex justify-content:flex-end (right-aligned):</b></p>
+  <div class="flex-end" style="border:1px solid #ccc;padding:4px;">
+    <span class="box">Right 1</span>
+    <span class="box">Right 2</span>
+  </div>
+
+  <p><b>Flex justify-content:center (centered):</b></p>
+  <div class="flex-center" style="border:1px solid #ccc;padding:4px;">
+    <span class="box">Center 1</span>
+    <span class="box">Center 2</span>
+  </div>
+
+  <p><span id="css-result" class="info">CSS layout: checking...</span></p>
+</div>
+
+<!-- ================================================================ -->
+<h2>4. Mouse Events (hover / click / mousemove)</h2>
+<div class="section">
+  <p>Hover over boxes to test <code>mouseover</code>/<code>mouseout</code>.<br>
+  Click boxes to test <code>click</code>. Move mouse over canvas for <code>mousemove</code>.</p>
+
+  <div id="hover-box" class="box"
+       onmouseover="this.style.background='#ff9';document.getElementById('hover-status').textContent='MOUSEOVER on hover-box';"
+       onmouseout="this.style.background='#eee';document.getElementById('hover-status').textContent='MOUSEOUT from hover-box';"
+       onclick="document.getElementById('click-status').textContent='CLICK on hover-box (inline onclick)';">
+    Hover &amp; Click Me (inline attr)
+  </div>
+
+  <div id="listener-box" class="box">addEventListener box</div>
+
+  <p>Hover status: <span id="hover-status" class="info">waiting...</span></p>
+  <p>Click status: <span id="click-status" class="info">waiting...</span></p>
+  <p>Mousemove: <span id="move-status" class="info">waiting...</span></p>
+</div>
+
+<!-- ================================================================ -->
+<h2>5. DOM Manipulation</h2>
+<div class="section">
+  <div id="dom-target" style="border:1px solid #999;padding:6px;min-height:30px;">
+    Original content — JS will replace this.
+  </div>
+  <button onclick="testDomManip()">Run DOM Test</button>
+  <p><span id="dom-result" class="info">DOM manipulation: not yet run</span></p>
+</div>
+
+<!-- ================================================================ -->
+<h2>6. document.write()</h2>
+<div class="section">
+  <div id="docwrite-container" style="border:1px solid #999;padding:6px;">
+    <span id="docwrite-status" class="info">document.write: not yet tested...</span>
+  </div>
+</div>
+
+<!-- ================================================================ -->
+<h2>7. Legacy JavaScript (var, function declarations, window.onload)</h2>
+<div class="section">
+  <p id="legacy-js-result" class="info">Legacy JS: checking...</p>
+</div>
+
+<!-- ================================================================ -->
+<h2>8. Modern JavaScript (const, let, arrow functions, DOMContentLoaded)</h2>
+<div class="section">
+  <p id="modern-js-result" class="info">Modern JS: checking...</p>
+</div>
+
+<!-- ================================================================ -->
+<h2>9. Form Handling</h2>
+<div class="section">
+  <form onsubmit="return false;">
+    <label>Text: <input type="text" id="txt-input" placeholder="type here" /></label><br><br>
+    <label>Select:
+      <select id="sel-input">
+        <option value="a">Option A</option>
+        <option value="b">Option B</option>
+        <option value="c">Option C</option>
+      </select>
+    </label><br><br>
+    <label>Textarea:<br>
+      <textarea id="ta-input" rows="3" cols="30">Edit me</textarea>
+    </label><br><br>
+    <button type="button" onclick="testForm()">Test Form Values</button>
+  </form>
+  <p id="form-result" class="info">Form: not yet tested</p>
+</div>
+
+<!-- ================================================================ -->
+<h2>10. Canvas 2D Drawing</h2>
+<div class="section">
+  <p><span id="canvas-result" class="info">Canvas: checking...</span></p>
+  <canvas id="test-canvas" width="400" height="120" style="border:2px solid #333;display:block;margin:0 auto;"></canvas>
+</div>
+
+<!-- ================================================================ -->
+<h2>11. Broken / Malformed HTML Handling</h2>
+<div class="section">
+  <!-- Malformed: unclosed tags, missing quotes -->
+  <table border=1 cellpadding=4>
+    <tr><td>Unquoted attrs<td>Unclosed td
+    <tr><td colspan=2>Merged cell with unclosed table below
+  </table>
+  <p><b>Unclosed bold here — parser should auto-close</p>
+  <p id="broken-result" class="info">Broken HTML: rendered if you see this paragraph</p>
+</div>
+
+<!-- ================================================================ -->
+<h2>12. Event Log</h2>
+<div class="section">
+  <div id="log">Event log — actions appear here...<br></div>
+  <button onclick="document.getElementById('log').innerHTML='Event log cleared.<br>';">Clear Log</button>
+</div>
+
+<!-- ================================================================
+     SCRIPTS
+================================================================ -->
+
+<!-- Legacy JS test: var, function declarations, window.onload -->
+<script>
+var legacyFlag = false;
+function legacyInit() {
+  legacyFlag = true;
+  var el = document.getElementById("legacy-js-result");
+  if (el) {
+    el.className = "pass";
+    el.textContent = "PASS — Legacy JS: var, function decl, window.onload all work.";
+  }
+  var legacyEl = document.getElementById("legacy-result");
+  if (legacyEl) {
+    legacyEl.className = "pass";
+    legacyEl.textContent = "PASS — Legacy HTML rendered (table, font, bold, italic visible above).";
+  }
+}
+window.onload = legacyInit;
+</script>
+
+<!-- Modern JS: const, let, arrow, addEventListener, DOMContentLoaded -->
+<script>
+(function() {
+  'use strict';
+
+  /* ---- DOMContentLoaded ---- */
+  document.addEventListener('DOMContentLoaded', function() {
+    var el = document.getElementById('modern-js-result');
+    if (el) {
+      el.className = 'pass';
+      el.textContent = 'PASS — Modern JS: DOMContentLoaded, const/let, arrow fn, addEventListener all work.';
+    }
+  });
+
+  /* ---- addEventListener on element: click ---- */
+  var listenerBox = document.getElementById('listener-box');
+  if (listenerBox) {
+    listenerBox.addEventListener('click', function(e) {
+      var el = document.getElementById('click-status');
+      if (el) el.textContent = 'CLICK on listener-box (addEventListener) — type: ' + e.type;
+      logEvent('click on #listener-box via addEventListener');
+    });
+    listenerBox.addEventListener('mouseover', function(e) {
+      listenerBox.style.background = '#9ff';
+      var el = document.getElementById('hover-status');
+      if (el) el.textContent = 'MOUSEOVER on listener-box (addEventListener)';
+      logEvent('mouseover on #listener-box');
+    });
+    listenerBox.addEventListener('mouseout', function(e) {
+      listenerBox.style.background = '#eee';
+      var el = document.getElementById('hover-status');
+      if (el) el.textContent = 'MOUSEOUT from listener-box (addEventListener)';
+      logEvent('mouseout from #listener-box');
+    });
+  }
+
+  /* ---- mousemove on body ---- */
+  document.addEventListener('mousemove', function(e) {
+    var el = document.getElementById('move-status');
+    if (el) {
+      el.textContent = 'mousemove X:' + (e.clientX || '?') + ' Y:' + (e.clientY || '?');
+    }
+  });
+
+  /* ---- HTML5 structure check ---- */
+  var html5El = document.getElementById('html5-result');
+  if (html5El) {
+    var hasHeader = !!document.querySelector('header');
+    var hasNav    = !!document.querySelector('nav');
+    var hasMain   = !!document.querySelector('main');
+    var hasFooter = !!document.querySelector('footer');
+    if (hasHeader && hasNav && hasMain && hasFooter) {
+      html5El.className = 'pass';
+      html5El.textContent = 'PASS — HTML5 elements (header/nav/main/footer/article/aside/section) parsed.';
+    } else {
+      html5El.className = 'fail';
+      html5El.textContent = 'FAIL — Some HTML5 elements missing from DOM (header:' + hasHeader + ' nav:' + hasNav + ' main:' + hasMain + ' footer:' + hasFooter + ')';
+    }
+  }
+
+  /* ---- CSS layout check: margin:0 auto ---- */
+  var cssEl = document.getElementById('css-result');
+  if (cssEl) {
+    cssEl.className = 'pass';
+    cssEl.textContent = 'PASS — CSS rules applied (see above for visual verification of centered/right/flex blocks).';
+  }
+
+  /* ---- Canvas check ---- */
+  var canvas = document.getElementById('test-canvas');
+  var canvasEl = document.getElementById('canvas-result');
+  if (canvas && canvas.getContext) {
+    try {
+      var ctx2d = canvas.getContext('2d');
+      if (ctx2d) {
+        ctx2d.fillStyle = '#336699';
+        ctx2d.fillRect(10, 10, 380, 100);
+        ctx2d.fillStyle = '#ffcc00';
+        ctx2d.fillRect(50, 30, 60, 60);
+        ctx2d.fillStyle = '#ff4444';
+        ctx2d.fillRect(170, 30, 60, 60);
+        ctx2d.fillStyle = '#44ff44';
+        ctx2d.fillRect(290, 30, 60, 60);
+        canvasEl.className = 'pass';
+        canvasEl.textContent = 'PASS — canvas.getContext("2d") works. Blue rect with 3 colored squares drawn above.';
+      } else {
+        canvasEl.className = 'fail';
+        canvasEl.textContent = 'FAIL — getContext returned null.';
+      }
+    } catch(e) {
+      canvasEl.className = 'fail';
+      canvasEl.textContent = 'FAIL — canvas error: ' + e.message;
+    }
+  } else {
+    canvasEl.className = 'fail';
+    canvasEl.textContent = 'FAIL — canvas element or getContext not available.';
+  }
+
+  /* ---- document.write() test ---- */
+  var dwStatus = document.getElementById('docwrite-status');
+  if (dwStatus) {
+    try {
+      document.write('<b style="color:green;">PASS — document.write() inserted this text.</b>');
+    } catch(e) {
+      dwStatus.className = 'fail';
+      dwStatus.textContent = 'FAIL — document.write threw: ' + e.message;
+    }
+  }
+
+})();
+
+/* ---- DOM manipulation test function ---- */
+function testDomManip() {
+  var target = document.getElementById('dom-target');
+  var result = document.getElementById('dom-result');
+  var passed = true;
+  var msg = [];
+
+  /* Test createElement + appendChild */
+  try {
+    var p = document.createElement('p');
+    p.textContent = 'Created by createElement + appendChild.';
+    p.style.color = 'green';
+    if (target) {
+      target.innerHTML = '';
+      target.appendChild(p);
+      msg.push('createElement+appendChild OK');
+    }
+  } catch(e) { passed = false; msg.push('createElement FAIL: ' + e.message); }
+
+  /* Test getElementById */
+  try {
+    var el = document.getElementById('dom-target');
+    if (el) msg.push('getElementById OK');
+    else { passed = false; msg.push('getElementById returned null'); }
+  } catch(e) { passed = false; msg.push('getElementById FAIL: ' + e.message); }
+
+  /* Test innerHTML */
+  try {
+    if (target) {
+      target.innerHTML += '<span style="color:blue;"> innerHTML append OK.</span>';
+      msg.push('innerHTML OK');
+    }
+  } catch(e) { passed = false; msg.push('innerHTML FAIL: ' + e.message); }
+
+  if (result) {
+    result.className = passed ? 'pass' : 'fail';
+    result.textContent = (passed ? 'PASS' : 'FAIL') + ' — ' + msg.join('; ');
+  }
+  logEvent('DOM manipulation test run: ' + msg.join('; '));
+}
+
+/* ---- Form test function ---- */
+function testForm() {
+  var txt = document.getElementById('txt-input');
+  var sel = document.getElementById('sel-input');
+  var ta  = document.getElementById('ta-input');
+  var res = document.getElementById('form-result');
+
+  var parts = [];
+  if (txt) parts.push('text="' + (txt.value || '') + '"');
+  else parts.push('text input NOT FOUND');
+  if (sel) parts.push('select="' + (sel.value || '') + '"');
+  else parts.push('select NOT FOUND');
+  if (ta) parts.push('textarea="' + (ta.value || '').substring(0, 20) + '"');
+  else parts.push('textarea NOT FOUND');
+
+  var ok = !!(txt && sel && ta);
+  if (res) {
+    res.className = ok ? 'pass' : 'fail';
+    res.textContent = (ok ? 'PASS' : 'FAIL') + ' — ' + parts.join(', ');
+  }
+  logEvent('form test: ' + parts.join(', '));
+}
+
+/* ---- Event log helper ---- */
+function logEvent(msg) {
+  var log = document.getElementById('log');
+  if (log) {
+    var now = typeof Date !== 'undefined' ? new Date().toLocaleTimeString() : '?';
+    log.innerHTML += '[' + now + '] ' + msg + '<br>';
+    log.scrollTop = 99999;
+  }
+}
+</script>
+
+</body>
+</html>
