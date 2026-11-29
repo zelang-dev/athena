@@ -72,7 +72,14 @@ static void linkEnd(void *closure) {
 	size_t len;
 	SinkGetData(isp->wp, &text, &len, &mh);
 	if (len) {
-		isp->li->css = CSSParseBuffer(isp->li->wc, text, len, NULL, NULL);
+		if (isp->li->css == NULL)
+			isp->li->css = CSSParseBuffer(isp->li->wc, (char *)text, len, NULL, NULL);
+		else
+			CSSAppendBuffer(isp->li->css, (char *)text, len);
+
+		if (isp->li->firstbox != NULL && !isp->li->is_repainting && !isp->li->cancel) {
+			HTMLRepaintFromDOM(isp->li);
+		}
 	}
 }
 
@@ -140,6 +147,9 @@ void HTMLLink(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLInlineInfo ii;
 	HTMLEnv fenv;
 
+	if (li->is_repainting)
+		return;
+
 	if ((fenv = HTMLGetIDEnv(env, TAG_LINK)) == NULL)
 		return;
 
@@ -162,8 +172,10 @@ void HTMLStyleEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 		return;
 
 	char *csstext = HTMLGetEnvText(li->mp, env);
-	if (li->css)
-		CSSDestroyContext(li->css);
-
-	li->css = CSSParseBuffer(li->wc, csstext, strlen(csstext), NULL, NULL);
+	if (csstext && csstext[0] != '\0') {
+		if (li->css == NULL)
+			li->css = CSSParseBuffer(li->wc, csstext, strlen(csstext), NULL, NULL);
+		else
+			CSSAppendBuffer(li->css, csstext, strlen(csstext));
+	}
 }

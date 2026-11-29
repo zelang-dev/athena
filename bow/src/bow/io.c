@@ -86,7 +86,6 @@ static XtPointer current_mask;
 static void tls_io_read(BowStream ps, XtInputId *id, struct tls *_ctx, void *_buf, size_t _buflen) {
 	ssize_t rlen = tls_read(_ctx, _buf, _buflen);
 	if (rlen > 0) {
-		webview_debug("%s\n", _buf);
 		XtRemoveInput(ps->rdid);
 		ps->rdid = 0;
 		CMethod(ps->rdfunc)(ps, rlen, ps->rdclosure);
@@ -132,7 +131,6 @@ static void tls_io_read_cb(XtPointer cldata, int *source, XtInputId *id) {
 }
 
 static void tls_io_write(BowStream ps, XtInputId *id, struct tls *_ctx, void *_buf, size_t _buflen) {
-	webview_debug("%s\n", _buf);
 	ssize_t wlen = tls_write(_ctx, _buf, _buflen);
 	if (wlen > 0) {
 		ps->wri += wlen;

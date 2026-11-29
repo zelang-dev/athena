@@ -139,6 +139,8 @@ struct HTMLEnvP
 
   /* Keep track of HTML rendering */
   bool              visited;               /* used by boxify functions */
+  bool              hidden;                /* true when inside display:none / hidden / noscript / svg */
+  bool              is_inline;             /* true when block tag has inline/inline-block display */
   MLElement         anchor;                /* anchor to use in environment */
   HTMLFont          fi;                    /* font to use in environment */
   HTMLFlowAlign     ff;                    /* alignment in flow box */
@@ -490,6 +492,8 @@ void HTMLSpanBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLSpanEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLCenterBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLCenterEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLNoop(HTMLInfo, HTMLEnv, MLElement);
+bool HTMLIsHiddenElement(HTMLInfo, MLElement);
 
 /*
  * table.c

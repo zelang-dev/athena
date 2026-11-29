@@ -70,18 +70,18 @@ struct CSSContextP {
 
 typedef struct CSSInputP *CSSInput;
 
-static char *ParseSpace _ArgProto((char *, char *));
-static CSSSelector ParseSelector2 _ArgProto((MemPool, char *, size_t));
-static GList ParseSelector1 _ArgProto((MemPool, char *, size_t));
-static GList ParseSelector _ArgProto((MemPool, char *, size_t));
-static CSSProperty ParseProperty _ArgProto((MemPool, char *, size_t));
-static GList ParseProperties _ArgProto((MemPool, char *, size_t));
-static bool ParseRule _ArgProto((CSSContext, CSSInput));
-static bool ParseAt _ArgProto((CSSContext, CSSInput));
-static void ParseCSS _ArgProto((CSSContext));
-static int scompare _ArgProto((char *, char *));
-static bool SelectorListMatch _ArgProto((GList, GList));
-static char *ParseToChar _ArgProto((char *, char *, int, bool));
+static char *ParseSpace(char *, char *);
+static CSSSelector ParseSelector2(MemPool, char *, size_t);
+static GList ParseSelector1(MemPool, char *, size_t);
+static GList ParseSelector(MemPool, char *, size_t);
+static CSSProperty ParseProperty(MemPool, char *, size_t);
+static GList ParseProperties(MemPool, char *, size_t);
+static bool ParseRule(CSSContext, CSSInput);
+static bool ParseAt(CSSContext, CSSInput);
+static void ParseCSS(CSSContext);
+static int scompare(char *, char *);
+static bool SelectorListMatch(GList, GList);
+static char *ParseToChar(char *, char *, int, bool);
 
 /*
  * ParseToChar
@@ -198,10 +198,10 @@ static CSSProperty ParseProperty(MemPool mp, char *s, size_t slen) {
 
 	prop->value = (char *)MPGet(mp, ep - s + 1);
 
-	/* Copy the value until end of input or whitespace is seen */
+	/* Trim trailing whitespace while preserving multi-token values (e.g. "0 auto") */
+	while (ep > s && isspace8(*(ep - 1))) ep--;
 	x = prop->value;
 	while (s < ep) {
-		if (isspace8(*s)) break;
 		*x++ = *s++;
 	}
 	*x = '\0';
@@ -459,6 +459,27 @@ CSSContext CSSParseBuffer(BowContext cs, char *b, size_t blen, CSSProc proc, voi
 }
 
 /*
+ * CSSAppendBuffer
+ *
+ * Parse additional CSS rules into an existing CSSContext.
+ */
+void CSSAppendBuffer(CSSContext css, char *b, size_t blen) {
+	CSSInput ci;
+
+	if (css == NULL || b == NULL || blen == 0)
+		return;
+
+	ci = (CSSInput)MPCGet(css->mp, sizeof(struct CSSInputP));
+	ci->b = b;
+	ci->blen = blen;
+	ci->cp = b;
+	ci->ep = b + blen;
+	GListAddHead(css->inputs, ci);
+
+	ParseCSS(css);
+}
+
+/*
  * CSSDestroyContext
  */
 void CSSDestroyContext(CSSContext css) {
@@ -567,9 +588,10 @@ char *CSSGetInlineProperty(const char *style, const char *name) {
 				while (*q != '\0' && isspace8(*q)) q++;
 				static char val[128];
 				size_t i = 0;
-				while (*q != '\0' && *q != ';' && !isspace8(*q) && i < sizeof(val) - 1) {
+				while (*q != '\0' && *q != ';' && i < sizeof(val) - 1) {
 					val[i++] = *q++;
 				}
+				while (i > 0 && isspace8(val[i - 1])) i--;
 				val[i] = '\0';
 				if (i > 0) return(val);
 			}

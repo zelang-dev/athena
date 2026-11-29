@@ -538,6 +538,8 @@ void HTMLCanvas(HTMLInfo li, HTMLEnv env, MLElement p) {
 	XSetForeground(li->dpy, cd->gc, WhitePixel(li->dpy, screen));
 	XFillRectangle(li->dpy, cd->pixmap, cd->gc, 0, 0, cd->width, cd->height);
 
+	bool centered = canvas_is_centered_block(li, env, p);
+
 	box = HTMLCreateBox(li, env);
 	cd->box = box;
 	box->width = cd->width;
@@ -546,13 +548,13 @@ void HTMLCanvas(HTMLInfo li, HTMLEnv env, MLElement p) {
 	box->render = RenderCanvas;
 	box->destroy = DestroyCanvas;
 	box->closure = cd;
-	if (canvas_is_centered_block(li, env, p)) {
+	if (centered) {
 		HTMLAddLineBreak(li, env);
 		env->ff = FLOW_CENTER_JUSTIFY;
 	}
 
 	HTMLEnvAddBox(li, env, box);
-	if (canvas_is_centered_block(li, env, p)) {
+	if (centered) {
 		HTMLAddLineBreak(li, env);
 	}
 

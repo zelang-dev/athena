@@ -421,7 +421,7 @@ static byte *HTTPRequest_Method(HTTPInfo *hi, ssize_t *len) {
 	char *line = NULL;
 	BowRequest *wr;
 	const char *getformat1 = "GET %s HTTP/1.0\r\n";
-	const char *getformat2 = "GET %s%s%s HTTP/1.0\r\n";
+	const char *getformat2 = "GET %s%s%s HTTP/1.1\r\n";
 	const char *postformat = "POST %s HTTP/1.0\r\n";
 	size_t linelen;
 

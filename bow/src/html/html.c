@@ -445,10 +445,11 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 		cenv = obj->o.env;
 		if (!cenv->visited) {
 			cenv->ff = env->ff;
+			cenv->hidden = env->hidden;
 			cenv->anchor = env->anchor;
 			cenv->fi = HTMLDupFont(li, env->fi);
 
-			if (HTMLTestM(cenv->tag, MARKUP_SPACER)) {
+			if (!cenv->hidden && HTMLTestM(cenv->tag, MARKUP_SPACER)) {
 				HTMLAddBlankLine(li, env);
 			}
 			cenv->visited = true;
@@ -459,19 +460,30 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 		}
 		char *sel_id = NULL;
 		char *sel_class = NULL;
+		MLElement first_elem = NULL;
 		HTMLObject first_obj = (HTMLObject)GListGetHead(cenv->slist);
 		if (first_obj != NULL && (first_obj->type == HTML_BEGINTAG || first_obj->type == HTML_TAG)) {
-			sel_id = MLFindAttribute(first_obj->o.p, "id");
-			sel_class = MLFindAttribute(first_obj->o.p, "class");
+			first_elem = first_obj->o.p;
+			sel_id = MLFindAttribute(first_elem, "id");
+			sel_class = MLFindAttribute(first_elem, "class");
 		}
 		CSSSetSelector(cs, cenv->tag->name, sel_id, sel_class, NULL);
 		GListAddHead(li->selectors, cs);
 
-		if (Boxify(li, cenv)) return(true);
+		if (cenv->tag->id == TAG_NOSCRIPT || cenv->tag->id == TAG_TEMPLATE ||
+			cenv->tag->id == TAG_SVG || cenv->tag->id == TAG_MATH ||
+			cenv->tag->id == TAG_DATALIST ||
+			(first_elem != NULL && cenv->tag->id != TAG_HEAD &&
+			 cenv->tag->id != TAG_SCRIPT && cenv->tag->id != TAG_STYLE &&
+			 HTMLIsHiddenElement(li, first_elem))) {
+			cenv->hidden = true;
+		}
+
+		if (!cenv->hidden && Boxify(li, cenv)) return(true);
 
 		GListAddHead(li->oldselectors, GListPop(li->selectors));
 
-		if (HTMLTestM(cenv->tag, MARKUP_SPACER)) {
+		if (!cenv->hidden && HTMLTestM(cenv->tag, MARKUP_SPACER)) {
 			HTMLAddBlankLine(li, env);
 		}
 	} else if (obj->type == HTML_BEGINTAG) {
