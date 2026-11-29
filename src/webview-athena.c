@@ -86,7 +86,7 @@ WEBVIEW_API int webview_run(const char *title, const char *url, int width, int h
 
 WEBVIEW_API void webview_debug(const char *format, ...) {
 #ifdef USE_DEBUG
-	char buf[4096] = {0};
+	char buf[(1024 * 16)] = {0};
 	va_list ap;
 	va_start(ap, format);
 	vsnprintf(buf, sizeof(buf) - 1, format, ap);

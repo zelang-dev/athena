@@ -1,21 +1,5 @@
 /*
  * io.c
- *
- * Copyright (C) 1994-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
 #include <stdio.h>
@@ -56,36 +40,170 @@
 #include "BowStream.h"
 
 struct BowStreamP {
-	bool                  destroyed;
-	MemPool               mp;
-	BowResources      cres;
+	bool destroyed;
+	MemPool mp;
+	BowResources cres;
+	int s;
+	int as;
+	unsigned long addr;
+	int port;
+	bool bound;
+	bool accepted;
+	bool is_secure;
+	/* is TLS handshake done? */
+	bool is_done;
+	XtInputId tls_id;
 	struct tls *tls;
-	struct tls_config *tls_config;
-	int                   s;
-	int                   as;
-	unsigned long         addr;
-	int                   port;
-	bool                  bound;
-	bool                  accepted;
 
 	/* read callback */
 	BowStreamCallback rdfunc;
 	void *rdclosure;
 	byte *rdb;
-	size_t                rdlen;
-	XtInputId             rdid;
+	size_t rdlen;
+	XtInputId rdid;
 
 	/* write callback */
 	BowStreamCallback wrfunc;
 	void *wrclosure;
 	byte *wrb;
-	size_t                wrmax;
-	size_t                wri;
-	XtInputId             wrid;
+	size_t wrmax;
+	size_t wri;
+	XtInputId wrid;
 };
 
 static void WriteStreamHandler(XtPointer, int *, XtInputId *);
 static void ReadStreamHandler(XtPointer, int *, XtInputId *);
+
+// Re-register XtAppAddInput with new mask
+static void update_input_mask(BowStream ps, XtPointer mask, XtInputCallbackProc func, bool is_read);
+
+// Switch XtAppAddInput mask dynamically
+static void switch_io_mask(BowStream ps, XtPointer new_mask);
+static void tls_io_read_cb(XtPointer cldata, int *source, XtInputId *id);
+static void tls_io_write_cb(XtPointer cldata, int *source, XtInputId *id);
+static XtPointer current_mask;
+
+static void tls_io_read(BowStream ps, XtInputId *id, struct tls *_ctx, void *_buf, size_t _buflen) {
+	ssize_t rlen = tls_read(_ctx, _buf, _buflen);
+	if (rlen > 0) {
+		webview_debug("%s\n", _buf);
+		XtRemoveInput(ps->rdid);
+		ps->rdid = 0;
+		CMethod(ps->rdfunc)(ps, rlen, ps->rdclosure);
+	} else if (rlen == TLS_WANT_POLLIN) {
+	//	update_input_mask(ps, (XtPointer)XtInputReadMask, tls_io_read_cb, true);
+	} else if (rlen == TLS_WANT_POLLOUT) {
+	//	update_input_mask(ps, (XtPointer)XtInputWriteMask, tls_io_read_cb, true);
+	} else if (rlen == 0
+		|| (rlen == -1 && ERR_get_error() == TLS_EOF)) {
+		XtRemoveInput(ps->rdid);
+		ps->rdid = 0;
+		CMethod(ps->rdfunc)(ps, 0, ps->rdclosure);
+	} else {
+		fprintf(stderr, "`tls_read` error: %s\n", tls_error(ps->tls));
+		if (ps->rdid)
+			XtRemoveInput(ps->rdid);
+
+		ps->rdid = 0;
+		CMethod(ps->rdfunc)(ps, rlen, ps->rdclosure);
+	}
+}
+
+static void tls_io_read_cb(XtPointer cldata, int *source, XtInputId *id) {
+	BowStream ps = (BowStream)cldata;
+	if (!ps->is_done) {
+		int ret = tls_handshake(ps->tls);
+		if (ret == 0) {
+			ps->is_done = true;
+			tls_io_read(ps, id, ps->tls, ps->rdb, ps->rdlen);
+		} else if (ret == TLS_WANT_POLLIN) {
+		//	update_input_mask(ps, (XtPointer)XtInputReadMask, tls_io_read_cb, true);
+		} else if (ret == TLS_WANT_POLLOUT) {
+		//	update_input_mask(ps, (XtPointer)XtInputWriteMask, tls_io_read_cb, true);
+		} else {
+			fprintf(stderr, "`tls_io_read_cb` handshake error: %s\n", tls_error(ps->tls));
+			XtRemoveInput(ps->rdid);
+			ps->rdid = 0;
+			CMethod(ps->rdfunc)(ps, ret, ps->rdclosure);
+		}
+	} else {
+		tls_io_read(ps, id, ps->tls, ps->rdb, ps->rdlen);
+	}
+}
+
+static void tls_io_write(BowStream ps, XtInputId *id, struct tls *_ctx, void *_buf, size_t _buflen) {
+	webview_debug("%s\n", _buf);
+	ssize_t wlen = tls_write(_ctx, _buf, _buflen);
+	if (wlen > 0) {
+		ps->wri += wlen;
+		if (ps->wri == ps->wrmax) {
+			XtRemoveInput(ps->wrid);
+			ps->wrid = 0;
+			CMethod(ps->wrfunc)(ps, 0, ps->wrclosure);
+		}
+	} else if (wlen == TLS_WANT_POLLIN) {
+	//	update_input_mask(ps, (XtPointer)XtInputReadMask, tls_io_write_cb, false);
+	} else if (wlen == TLS_WANT_POLLOUT) {
+	//	update_input_mask(ps, (XtPointer)XtInputWriteMask, tls_io_write_cb, false);
+	} else if (wlen < 0) {
+		fprintf(stderr, "`tls_write` error: %s\n", tls_error(ps->tls));
+		if (ps->wrid)
+			XtRemoveInput(ps->wrid);
+
+		ps->wrid = 0;
+		CMethod(ps->wrfunc)(ps, -1, ps->wrclosure);
+	} else if (wlen == 0) {
+		XtRemoveInput(ps->wrid);
+		ps->wrid = 0;
+		CMethod(ps->wrfunc)(ps, 0, ps->wrclosure);
+	}
+}
+
+static void tls_io_write_cb(XtPointer cldata, int *netfd, XtInputId *xid) {
+	BowStream ps = (BowStream)cldata;
+	if (!ps->is_done) {
+		int ret = tls_handshake(ps->tls);
+		if (ret == 0) {
+			ps->is_done = true;
+			tls_io_write(ps, xid, ps->tls, ps->wrb + ps->wri, ps->wrmax - ps->wri);
+		} else if (ret == TLS_WANT_POLLIN) {
+			//update_input_mask(ps, (XtPointer)XtInputReadMask, tls_io_write_cb, false);
+		} else if (ret == TLS_WANT_POLLOUT) {
+			//update_input_mask(ps, (XtPointer)XtInputWriteMask, tls_io_write_cb, false);
+		} else {
+			fprintf(stderr, "`tls_io_write_cb` handshake error: %s\n", tls_error(ps->tls));
+			XtRemoveInput(ps->wrid);
+			ps->wrid = 0;
+			CMethod(ps->wrfunc)(ps, -1, ps->wrclosure);
+		}
+	} else {
+		tls_io_write(ps, xid, ps->tls, ps->wrb + ps->wri, ps->wrmax - ps->wri);
+	}
+}
+
+static void update_input_mask(BowStream ps, XtPointer mask, XtInputCallbackProc func, bool is_read) {
+	if (is_read && ps->rdid)
+		XtRemoveInput(ps->rdid);
+	else if (!is_read && ps->wrid)
+		XtRemoveInput(ps->wrid);
+
+	XtInputId id = XtAppAddInput(ps->cres->appcon, ps->s, mask, func, ps);
+	if (is_read)
+		ps->rdid = id;
+	else
+		ps->wrid = id;
+}
+
+/*
+static void switch_io_mask(BowStream ps, XtPointer new_mask) {
+	if (new_mask != current_mask) {
+		if (ps->tls_id)
+			XtRemoveInput(ps->tls_id);
+
+		ps->tls_id = XtAppAddInput(ps->cres->appcon, ps->s, new_mask, tls_io_callback, NULL);
+		current_mask = new_mask;
+	}
+}*/
 
 /*
  * WriteStreamHandler
@@ -167,11 +285,13 @@ void StreamRead(BowStream ps, byte *b, size_t blen, BowStreamCallback func, void
 	ps->rdlen = blen;
 	ps->rdfunc = func;
 	ps->rdclosure = closure;
-	ps->rdid = XtAppAddInput(ps->cres->appcon, s,
-		(XtPointer)XtInputReadMask,
-		ReadStreamHandler, (XtPointer)ps);
-
-	return;
+	if (ps->is_secure) {
+		ps->rdid = XtAppAddInput(ps->cres->appcon, s,
+			(XtPointer)XtInputReadMask, tls_io_read_cb, (XtPointer)ps);
+	} else {
+		ps->rdid = XtAppAddInput(ps->cres->appcon, s,
+			(XtPointer)XtInputReadMask, ReadStreamHandler, (XtPointer)ps);
+	}
 }
 
 /*
@@ -185,10 +305,13 @@ void StreamWrite(BowStream ps, byte *b, size_t blen, BowStreamCallback func, voi
 	ps->wrmax = blen;
 	ps->wrfunc = func;
 	ps->wrclosure = closure;
-	ps->wrid = XtAppAddInput(ps->cres->appcon,
-		ps->s,
-		(XtPointer)XtInputWriteMask,
-		WriteStreamHandler, (XtPointer)ps);
+	if (ps->is_secure) {
+		ps->wrid = XtAppAddInput(ps->cres->appcon, ps->s,
+			(XtPointer)XtInputWriteMask, tls_io_write_cb, (XtPointer)ps);
+	} else {
+		ps->wrid = XtAppAddInput(ps->cres->appcon, ps->s,
+			(XtPointer)XtInputWriteMask, WriteStreamHandler, (XtPointer)ps);
+	}
 }
 
 /*
@@ -319,7 +442,10 @@ void StreamDestroy(BowStream ps) {
 	ps->destroyed = true;
 	if (ps->rdid != 0) XtRemoveInput(ps->rdid);
 	if (ps->wrid != 0) XtRemoveInput(ps->wrid);
-	close(ps->s);
+	if (ps->is_secure)
+		tls_close(ps->tls);
+	else
+		close(ps->s);
 	MPDestroy(ps->mp);
 }
 
@@ -351,6 +477,29 @@ BowStream StreamCreate(BowResources cres, int fd) {
 	ps->mp = mp;
 	ps->cres = cres;
 	ps->s = fd;
+
+	return((BowStream)ps);
+}
+
+/*
+ * StreamCreateTLS
+ */
+BowStream StreamCreateTLS(BowResources cres, char *host) {
+	BowStream ps = NULL;
+
+	int rval = tls_connect_socket(cres->tls, cres->tls_fd, host);
+	if (rval == TLS_WANT_POLLIN || rval == TLS_WANT_POLLOUT || !rval) {
+		MemPool mp = MPCreate();
+		ps = (BowStream)MPCGet(mp, sizeof(struct BowStreamP));
+		ps->mp = mp;
+		ps->cres = cres;
+		ps->s = cres->tls_fd;
+		ps->is_secure = true;
+		ps->is_done = rval == 0;
+		ps->tls = cres->tls;
+	} else if (rval < 0) {
+		fprintf(stderr, "`tls_connect_socket` failed: %s\n", tls_error(cres->tls));
+	}
 
 	return((BowStream)ps);
 }

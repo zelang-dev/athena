@@ -17,8 +17,9 @@ BowStream StreamCreateFD(BowResources, int);
 void StreamDestroy(BowStream);
 void StreamWrite(BowStream, byte *, size_t, BowStreamCallback, void *);
 void StreamRead(BowStream, byte *, size_t, BowStreamCallback, void *);
-void StreamRead(BowStream, byte *, size_t, BowStreamCallback, void *);
 int StreamGetINetPort(BowStream);
 unsigned long StreamGetINetAddr(BowStream);
+
+BowStream StreamCreateTLS(BowResources cres, char *host);
 
 #endif

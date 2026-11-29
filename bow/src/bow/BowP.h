@@ -73,7 +73,8 @@ struct BowResourcesP {
 	GList            heads;             /* list of heads */
 	GList            stacks;            /* list of stacks */
 
-	/* */
+	int 			tls_fd;				/* active `connected` nonblocking TLS socket */
+	struct 			tls *tls;			/* active connection TLS configuration from `tls_client()` */
 	void			(*authui_callback)();
 	void 			*authui_closure;
 

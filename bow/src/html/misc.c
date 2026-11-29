@@ -197,3 +197,9 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLAddLineBreak(li, env);
 }
+
+void HTMLSpanBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+}
+
+void HTMLSpanEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+}

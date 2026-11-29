@@ -20,13 +20,20 @@
 #ifndef __BOW_H__
 #define __BOW_H__ 1
 
+#define BOW_VERSION "0.0.1"
+
 #ifndef _GNU_SOURCE
 #	define _GNU_SOURCE
 #endif
 
+#include <openssl/err.h>
 #include "url.h"
 #include <tls.h>
 #include <athena.h>
+
+#ifndef TLS_EOF
+#	define TLS_EOF 0xa000126
+#endif
 
 #if defined(USE_QUICKJS_NG) || defined(QUICKJS_NG)
 #	include "quickjs-ng.h"

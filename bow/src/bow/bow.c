@@ -9,7 +9,7 @@ static BowResources globalcres = NULL;
 static char *default_resource = "bookmark.filename: ~/.bow/bookmarks.html\n"
 "cache.directory: ~/.bow/cache\n"
 "cache.persist: true\n"
-"bow.homeURL: http://www.google.com\n"
+"bow.homeURL: https://www.google.com\n"
 "html.propFontPattern: -adobe-helvetica-*-*-*-*-*-*-*-*-*-*-iso8859-1\n"
 "view.capFiles: ~/.bow/mailcap:~/.mailcap\n";
 
@@ -193,7 +193,8 @@ bow_t bow_create(ats_t *ui) {
 	res->cs = SchedulerCreate();
 
 	ResourceAddString(res, "cache.Directory: /tmp");
-	ResourceAddString(res, "http.userAgent: Bow/0.6.0-chimera_webview");
+	ResourceAddString(res, "http.userAgent: Bow/"BOW_VERSION"-chimera_webview");
+	ResourceAddString(res, "https.userAgent: Bow/"BOW_VERSION"-chimera_webview");
 	ResourceAddString(res, "mailto.newhead: true");
 
 	if ((dbfiles = getenv("BOW_DBFILES")) == NULL) {

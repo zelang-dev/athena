@@ -2,10 +2,19 @@
  * https.c
  */
 
+#ifndef _GNU_SOURCE
+#	define _GNU_SOURCE
+#endif
+
 #include <stdio.h>
 #include <string.h>
 
-#include "Bow.h"
+#include <sys/socket.h>
+#include <netdb.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include "../bow/BowP.h"
 #include "BowStream.h"
 #include "BowAuth.h"
 #include "BowSource.h"
@@ -26,6 +35,8 @@
 #define HM_DONE 3
 #define HM_SEND 4
 #define HM_WAITING 5
+
+static char ca_cert[1024] = {0};
 
 static struct http_message {
 	char *name;
@@ -55,6 +66,8 @@ typedef struct {
 	char *msg[sizeof(http_messages) / sizeof(http_messages[0])];
 	size_t mlen;
 	GList passwords;       /* username/password/realm cache */
+	struct tls *tls;
+	struct tls_config *tls_config;
 } HTTPClass;
 
 typedef struct {
@@ -544,7 +557,7 @@ static byte *HTTPBuildRequest(HTTPInfo *hi, ssize_t *len) {
  */
 static void HTTPFailure(HTTPInfo *hi) {
 	HTTPSCancel(&hi);
-	SourceStop(hi->ws, "Read error during HTTP transfer");
+	SourceStop(hi->ws, "Read error during HTTPS transfer");
 	return;
 }
 
@@ -935,11 +948,57 @@ static int HTTPCreateInfo(HTTPInfo **hip, BowSource ws, BowRequest *wr,
 		port = up->port;
 	}
 
-	snprintf(hi->msgbuf, sizeof(hi->msgbuf),
-		"%s %s", hc->msg[HM_OPEN], hostname);
+	snprintf(hi->msgbuf, sizeof(hi->msgbuf), "%s %s", hc->msg[HM_OPEN], hostname);
 	SourceSendMessage(hi->ws, hi->msgbuf);
+	if (!hc->tls) {
+		if ((hc->tls_config = tls_config_new()) == NULL){
+			fprintf(stderr, "`tls_config_new` failed\n");
+			return(-1);
+		}
 
-	hi->ios = StreamCreateINet(hi->cres, hostname, port == 0 ? 80 : port);
+		if (tls_config_set_ciphers(hc->tls_config, "compat") != 0) {
+			fprintf(stderr, "`tls_config_set_ciphers` failed: %s\n",
+				tls_config_error(hc->tls_config));
+			tls_config_free(hc->tls_config);
+			return(-1);
+		}
+
+		snprintf(ca_cert, sizeof(ca_cert), "%s/cacert.pem", DEFAULT_DATAPATH);
+		if (tls_config_set_ca_file(hc->tls_config, ca_cert) == -1) {
+			fprintf(stderr, "`tls_config_set_ca_file` failed: %s\n",
+				tls_config_error(hc->tls_config));
+			tls_config_free(hc->tls_config);
+			return(-1);
+		}
+
+		hc->tls = tls_client();
+		if (!hc->tls) {
+			fprintf(stderr, "`tls_client` failed: %s\n",
+				tls_config_error(hc->tls_config));
+			tls_config_free(hc->tls_config);
+			return(-1);
+		}
+	} else {
+		tls_reset(hc->tls);
+	}
+
+	if (tls_configure(hc->tls, hc->tls_config) != 0) {
+		fprintf(stderr, "`tls_configure` failed: %s\n", tls_error(hc->tls));
+		tls_config_free(hc->tls_config);
+		tls_free_ex(hc->tls);
+		hc->tls_config = NULL;
+		hc->tls = NULL;
+		return(-1);
+	}
+
+	hi->cres->tls_fd = tls_create_socket(hostname, port == 0 ? 443 : port);
+	if (hi->cres->tls_fd == -1) {
+		perror("`tls_create_socket` failed");
+		return(-1);
+	}
+
+	hi->cres->tls = hc->tls;
+	hi->ios = StreamCreateTLS(hi->cres, hostname);
 	if (hi->ios == NULL) {
 		HTTPSDestroyInfo(hi);
 		return(-1);
@@ -984,6 +1043,9 @@ static void HTTPSCancel(void *closure) {
 
 	if (hi->ios != NULL) {
 		StreamDestroy(hi->ios);
+		//tls_reset(hi->hc->tls);
+		hi->cres->tls = NULL;
+		hi->cres->tls_fd = -1;
 		hi->ios = NULL;
 	}
 }
@@ -993,6 +1055,10 @@ static void HTTPSCancel(void *closure) {
  */
 static void HTTPSClassDestroy(void *closure) {
 	HTTPClass *hc = (HTTPClass *)closure;
+	tls_config_free(hc->tls_config);
+	tls_free_ex(hc->tls);
+	hc->tls_config = NULL;
+	hc->tls = NULL;
 	MPDestroy(hc->mp);
 }
 

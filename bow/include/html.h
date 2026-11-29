@@ -486,6 +486,8 @@ void HTMLBQEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLFontBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLDivBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLDivEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLSpanBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLSpanEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLCenterBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLCenterEnd(HTMLInfo, HTMLEnv, MLElement);
 

@@ -2722,7 +2722,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"  if (typeof g.devicePixelRatio !== 'number') g.devicePixelRatio = 1;\n"
 		"  if (!g.navigator) {\n"
 		"    g.navigator = {\n"
-		"      userAgent: 'Mozilla/5.0 (X11; "USE_PLATFORM_ARH") AppleWebKit/537.36 (KHTML, like Gecko) Bow/0.6.0 Safari/537.36',\n"
+		"      userAgent: 'Bow/"BOW_VERSION" (X11; "USE_PLATFORM_ARH") Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36',\n"
 		"      appName: 'Netscape',\n"
 		"      appVersion: '5.0 (X11)',\n"
 		"      platform: '"USE_PLATFORM_ARH"',\n"

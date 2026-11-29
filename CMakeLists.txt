@@ -59,10 +59,12 @@ else()
 	find_package(opentls QUIET)
 	if(NOT opentls_FOUND)
 		FetchContent_Declare(opentls
-			URL https://github.com/zelang-dev/opentls/archive/refs/tags/4.1.22.zip
-			URL_MD5 4bf600163ddf651a64fd4472200dbd99
+			URL https://github.com/zelang-dev/opentls/archive/refs/tags/4.1.25.zip
+			URL_MD5 07edc33a00dd46b8e92b341bcc777818
 		)
 		FetchContent_MakeAvailable(opentls)
+		file(COPY ${opentls_SOURCE_DIR}/include/tls.h
+			DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/include)
 	endif()
 
 	find_package(OpenGL QUIET COMPONENTS GLX)
