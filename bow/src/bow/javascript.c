@@ -266,8 +266,11 @@ void qjs_exit(void) {
 	gl_ctx.dom_root = NULL;
 
 	if (gl_ctx.canvas) {
-		free(gl_ctx.canvas->path_points);
-		free(gl_ctx.canvas->segments);
+		if (gl_ctx.canvas->path_points)
+			free(gl_ctx.canvas->path_points);
+		if (gl_ctx.canvas->segments)
+			free(gl_ctx.canvas->segments);
+
 		js_free(gl_ctx.ctx, gl_ctx.canvas);
 		gl_ctx.canvas = NULL;
 	}
@@ -2348,6 +2351,28 @@ static JSValue js_canvas_set_height(JSContext *ctx, JSValueConst this_val, JSVal
 	HTMLCanvasGetBounds(&x, &y, &cur_w, &cur_h);
 	HTMLCanvasResize(cur_w, h);
 	return JS_UNDEFINED;
+}
+
+void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, GC gc, int maxwidth, int maxheight) {
+	if (gl_ctx.canvas) {
+		if(!gl_ctx.canvas->display)
+			gl_ctx.canvas->display = dpy;
+
+		if (!gl_ctx.canvas->buffer) {
+			int screen = DefaultScreen(dpy);
+			if (!pixmap)
+				gl_ctx.canvas->buffer = XCreatePixmap(dpy, win, maxwidth,
+					maxheight, DefaultDepth(dpy, screen));
+			else
+				gl_ctx.canvas->buffer = pixmap;
+		}
+
+		if (!gl_ctx.canvas->gc)
+			gl_ctx.canvas->gc = gc;
+
+		if (!gl_ctx.canvas->window)
+			gl_ctx.canvas->window = win;
+	}
 }
 
 // fillRect JS binding

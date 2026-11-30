@@ -73,8 +73,6 @@ void HTMLRenderBox(HTMLInfo li, Region r, HTMLBox box) {
 	}
 
 	if (xr != NULL) XDestroyRegion(xr);
-
-	return;
 }
 
 /*
