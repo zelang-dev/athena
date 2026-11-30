@@ -169,6 +169,8 @@ static void free_node_listeners(JSContext *ctx, HtmlDom_t *node) {
 		JS_FreeValue(ctx, node->js_object);
 		node->js_object = JS_UNDEFINED;
 	}
+	if (gl_ctx.last_hover_node == node)
+		gl_ctx.last_hover_node = NULL;
 }
 
 static void js_free_dom_recursive(JSContext *ctx, HtmlDom_t *node) {
@@ -181,6 +183,17 @@ static void js_free_dom_recursive(JSContext *ctx, HtmlDom_t *node) {
 		c = next;
 	}
 	free_node_listeners(ctx, node);
+}
+
+static void js_free_children_listeners(JSContext *ctx, HtmlDom_t *parent) {
+	if (!parent)
+		return;
+	HtmlDom_t *c = parent->first_child;
+	while (c) {
+		HtmlDom_t *next = c->next_sibling;
+		js_free_dom_recursive(ctx, c);
+		c = next;
+	}
 }
 
 static void js_free_dom(HtmlDom_t *node) {
@@ -1626,6 +1639,7 @@ static JSValue js_dom_set_inner_html(JSContext *ctx, JSValueConst this_val, JSVa
 
 	const char *str = JS_ToCString(ctx, val);
 	if (str) {
+		js_free_children_listeners(ctx, node);
 		dom_set_inner_html(node, str);
 		JS_FreeCString(ctx, str);
 		notify_mutation("childList", node);
@@ -1653,6 +1667,7 @@ static JSValue js_dom_set_outer_html(JSContext *ctx, JSValueConst this_val, JSVa
 	const char *str = JS_ToCString(ctx, val);
 	if (str) {
 		JS_SetOpaque((JSValue)this_val, NULL);
+		js_free_dom_recursive(ctx, node);
 		dom_set_outer_html(node, str);
 		JS_FreeCString(ctx, str);
 		notify_mutation("childList", parent);
@@ -3297,8 +3312,25 @@ static JSValue js_document_write(JSContext *ctx, JSValueConst this_val, int argc
 	if (!body)
 		body = gl_ctx.dom_root;
 
-	if (body)
-		dom_set_inner_html(body, buf);
+	if (body) {
+		HtmlDom_t *parsed = html_parse(buf);
+		if (parsed) {
+			HtmlDom_t *src = parsed;
+			HtmlNodeList *pbodies = dom_get_elements_by_tag_id(parsed, TAG_BODY);
+			if (pbodies && pbodies->count > 0)
+				src = pbodies->items[0];
+			if (pbodies)
+				dom_node_list_free(pbodies);
+			while (src->first_child) {
+				HtmlDom_t *c = dom_remove_child(src, src->first_child);
+				if (c)
+					dom_append_child(body, c);
+				else
+					break;
+			}
+			dom_free(parsed);
+		}
+	}
 
 	free(buf);
 
