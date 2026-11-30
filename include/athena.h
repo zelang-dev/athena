@@ -40,6 +40,7 @@
 #	define _GNU_SOURCE
 #endif
 
+#define CLIPBOARD "CLIPBOARD"
 #define lucida "lucidasans-8"
 #define lucida_bold "lucidasans-bold-8"
 #define helvetica "-*-helvetica-medium-r-normal-*-12-*-*-*-*-*-iso8859-*"
@@ -622,6 +623,7 @@ struct ats_info_s {
 	Colormap cmap;
 	Window win, root;
 	Pixmap icon_pixmap, icon_mask;
+	Atom clipboardAtom, primaryAtom, utf8Atom, saveAtom;
 	Atom exited, code, wmDeleteMessage, dragdrop[MAX_DRAGDROPS + 1];
 	XEvent xev;
 	Widget topLevel, statusLine, grid, tooltip, autohide;

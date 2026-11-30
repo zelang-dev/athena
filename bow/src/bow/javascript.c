@@ -2353,7 +2353,12 @@ static JSValue js_canvas_set_height(JSContext *ctx, JSValueConst this_val, JSVal
 	return JS_UNDEFINED;
 }
 
-void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, GC gc, int maxwidth, int maxheight) {
+static void qjs_canvas_handler(Widget w, XtPointer closure, XEvent *xe, Boolean *cont) {
+	qjs_mouse_event(w, closure, xe);
+}
+
+void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w,
+	GC gc, int maxwidth, int maxheight) {
 	if (gl_ctx.canvas) {
 		if(!gl_ctx.canvas->display)
 			gl_ctx.canvas->display = dpy;
@@ -2365,6 +2370,8 @@ void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, GC gc, int maxwidth
 					maxheight, DefaultDepth(dpy, screen));
 			else
 				gl_ctx.canvas->buffer = pixmap;
+		} else {
+			gl_ctx.canvas->buffer = pixmap;
 		}
 
 		if (!gl_ctx.canvas->gc)
@@ -2372,6 +2379,11 @@ void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, GC gc, int maxwidth
 
 		if (!gl_ctx.canvas->window)
 			gl_ctx.canvas->window = win;
+
+		if (!gl_ctx.canvas->canvas) {
+			gl_ctx.canvas->canvas = w;
+			ats_keybutton_set(w, qjs_canvas_handler, NULL);
+		}
 	}
 }
 

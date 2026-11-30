@@ -558,15 +558,7 @@ void HTMLCanvas(HTMLInfo li, HTMLEnv env, MLElement p) {
 		HTMLAddLineBreak(li, env);
 	}
 
-	if (li->cres->qjs->canvas) {
-		li->cres->qjs->canvas->display = li->dpy;
-		li->cres->qjs->canvas->buffer = cd->pixmap;
-		li->cres->qjs->canvas->gc = cd->gc;
-		li->cres->qjs->canvas->window = li->win;
-		li->cres->qjs->canvas->canvas = li->widget;
-		li->cres->qjs->canvas->canvas_w = cd->width;
-		li->cres->qjs->canvas->canvas_h = cd->height;
-	}
+	qjs_canvas_set(li->dpy, li->win, cd->pixmap, li->widget, cd->gc, cd->width, cd->height);
 }
 
 void HTMLCanvasResize(int w, int h) {
