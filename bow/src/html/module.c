@@ -74,7 +74,7 @@ static void HTMLEnd(void *closure) {
 
 	/* mark this HTMLInfo as active before running engine */
 	li->cres->active_html = (void *)li;
-	qjs_canvas_set(li->dpy, li->win, 0, li->widget, li->gc, li->maxwidth, li->maxheight);
+	qjs_canvas_set(li->dpy, li->win, 0, li->widget, li->gc, li->cres->ats->width, li->cres->ats->height);
 
 	/*
 	 * Final chunk: bow_engine_end detects the document type and routes:

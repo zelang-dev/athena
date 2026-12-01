@@ -45,10 +45,10 @@ static void CreateWidgets(BowContext wc) {
  * If `webview`, no menus, show toolbar `buttons` only if set.
  */
 	if (wc->athena->webview_set) {
-		wc->athena->grid = ats_gridthree_set(wc->toplevel, (wc->athena->web->showtoolbar ? 30 : 0), 20);
+		wc->athena->grid = ats_gridthree_set(wc->toplevel, (wc->athena->web->showtoolbar ? 20 : 0), 10);
 	} else {
 		tool_row = 1;
-		wc->athena->toolheight = 28;
+		wc->athena->toolheight = 20;
 		ats_menubar_set(wc->athena, 2);
 
 		static menuitem_t menu_items[] = {
@@ -83,20 +83,16 @@ static void CreateWidgets(BowContext wc) {
 	if (!wc->athena->webview_set || wc->athena->web->showtoolbar) {
 		box = ats_navigation_set(paned, tool_row);
 		wc->athena->app->app_data = (void *)wc;
-		ats_toolbar_set(wc->athena, box, Home, "home.xpm", "Home", false);
-		ats_toolbar_set(wc->athena, box, Back, "back.xpm", "Back", false);
+		ats_toolbar_set(wc->athena, box, Home, NULL, "Home", false);
+		ats_toolbar_set(wc->athena, box, Back, NULL, "<", false);
 		//toolcmd = ats_toolbar_set(wc->athena, form, cb_forward, "forward.xpm", "Forward", false);
-		ats_toolbar_set(wc->athena, box, Reload, "reload.xpm", "Reload", false);
-		form = ats_toolbar_set(wc->athena, box, Cancel, "cancel.xpm", "Cancel", false);
-		if (!wc->athena->webview_set) {
-			ats_toolbar_set(wc->athena, box, Open, "fld_open.xpm", "Open", false);
-			form = ats_toolbar_set(wc->athena, box, Save, "save.xpm", "Save", false);
-		}
+		ats_toolbar_set(wc->athena, box, Reload, NULL, "<>", false);
+		form = ats_toolbar_set(wc->athena, box, Cancel, NULL, "Stop", false);
 
 		/*
 		 * URL pane
 		 */
-		wc->url = ats_textfield_set(box, "", 0, 1, (wc->athena->width - (40 * (wc->athena->numtools + 1))), 26);
+		wc->url = ats_textfield_set(box, "", 0, 1, (wc->athena->width - (40 * (wc->athena->numtools + 1))), 20);
 		XtVaSetValues(wc->url, XtNborderColor, 0xffffff, NULL);
 		ats_alignfield(wc->url, form, false);
 		wc->athena->webview_set = true;
@@ -104,7 +100,7 @@ static void CreateWidgets(BowContext wc) {
 		wc->athena->web->height = wc->athena->height;
 		wc->athena->web->priv.inspector_window = wc->url;
 
-		form = ats_toolbar_set(wc->athena, box, Go, "preview.xpm", "Go", false);
+		form = ats_toolbar_set(wc->athena, box, Go, NULL, "Go", false);
 		ats_alignfield(form, wc->url, false);
 		XtOverrideTranslations(wc->url, XtParseTranslationTable("<Key>Return: ReturnAction()"));
 	}

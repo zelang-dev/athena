@@ -1545,7 +1545,7 @@ void ats_active(ats_t *ui) {
 			if (xce.width != ui->web->width) {
 				ui->web->width = xce.width;
 				XtResizeWidget((Widget)ui->web->priv.inspector_window,
-					(ui->web->width - (40 * ui->numtools)), 28, 0);
+					(ui->web->width - (40 * ui->numtools)), 20, 0);
 			}
 		}
 	}
@@ -1704,7 +1704,7 @@ int ats_handler(ats_t *ui) {
 					if (xce.width != ui->web->width) {
 						ui->web->width = xce.width;
 						XtResizeWidget((Widget)ui->web->priv.inspector_window,
-							(ui->web->width - (40 * ui->numtools)), 28, 0);
+							(ui->web->width - (40 * ui->numtools)), 20, 0);
 					}
 				}
 				break;
@@ -1989,9 +1989,10 @@ ats_wnd ats_toolbar_set(ats_t *ui, ats_wnd on, _platform_cb button, char *imagef
 
 	XtVaGetValues(on, XtNbackground, &color, NULL);
 	ats_wnd w = XtVaCreateManagedWidget("toolbar", commandWidgetClass, on,
-		XtNforeground, color, NULL);
+		(!imagefile ? XtNbackground : XtNforeground), (!imagefile ? ATHENA_COLOR : color), NULL);
 
-	XtVaSetValues(w, XtNbitmap, MwLoadPixmap(XtDisplay(on), color, imagefile), NULL);
+	XtVaSetValues(w, (!imagefile ? XtNlabel : XtNbitmap),
+		(!imagefile ? tip : MwLoadPixmap(XtDisplay(on), color, imagefile)), NULL);
 	if (ui->app->app_data && ((ui->bar_info && ui->bar_info->override))
 		|| (!ui->web->priv.context && ui->web->showtoolbar && ui->web->priv.webview))
 		XtAddCallback(w, XtNcallback, button, (XtPointer)ui->app->app_data);

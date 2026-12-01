@@ -109,7 +109,6 @@ void dom_set_outer_html(HtmlDom_t *node, const char *html);
 HtmlDom_t *dom_clone_node(const HtmlDom_t *node, bool deep);
 void qjs_bind_dom(bow_t web, HtmlDom_t *dom);
 void qjs_fire_onload(bow_t web);
-void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w,
-	GC gc, int maxwidth, int maxheight);
+void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, int width, int height);
 
 #endif /* _JAVASCRIPT_P_H__ */

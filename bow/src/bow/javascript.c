@@ -2372,33 +2372,22 @@ static void qjs_canvas_handler(Widget w, XtPointer closure, XEvent *xe, Boolean 
 	qjs_mouse_event(w, closure, xe);
 }
 
-void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w,
-	GC gc, int maxwidth, int maxheight) {
+void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, int width, int height) {
 	if (gl_ctx.canvas) {
-		if(!gl_ctx.canvas->display)
-			gl_ctx.canvas->display = dpy;
+		gl_ctx.canvas->display = dpy;
+		if (!pixmap)
+			pixmap = (Pixmap)win;
 
-		if (!gl_ctx.canvas->buffer) {
-			int screen = DefaultScreen(dpy);
-			if (!pixmap)
-				gl_ctx.canvas->buffer = XCreatePixmap(dpy, win, maxwidth,
-					maxheight, DefaultDepth(dpy, screen));
-			else
-				gl_ctx.canvas->buffer = pixmap;
-		} else {
-			gl_ctx.canvas->buffer = pixmap;
-		}
-
-		if (!gl_ctx.canvas->gc)
-			gl_ctx.canvas->gc = gc;
-
-		if (!gl_ctx.canvas->window)
-			gl_ctx.canvas->window = win;
-
+		gl_ctx.canvas->buffer = pixmap;
+		gl_ctx.canvas->gc = gc;
+		gl_ctx.canvas->window = win;
 		if (!gl_ctx.canvas->canvas) {
 			gl_ctx.canvas->canvas = w;
 			ats_keybutton_set(w, qjs_canvas_handler, NULL);
 		}
+
+		gl_ctx.canvas->canvas_h = height;
+		gl_ctx.canvas->canvas_w = width;
 	}
 }
 
@@ -2571,6 +2560,7 @@ static JSValue js_dom_remove_eventlistener(JSContext *ctx, JSValueConst this_val
 	}
 	return JS_UNDEFINED;
 }
+
 static JSValue js_dom_dispatch_event(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
 	HtmlDom_t *n = JS_GetOpaque(this_val, gl_ctx.js_class_id);
 	if (!n || argc < 1)
