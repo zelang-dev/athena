@@ -4,27 +4,27 @@
 #include <athena.h>
 #include "BowP.h"
 
-static void Quit _ArgProto((Widget, XtPointer, XtPointer));
-static void Back _ArgProto((Widget, XtPointer, XtPointer));
-static void Reload _ArgProto((Widget, XtPointer, XtPointer));
-static void Cancel _ArgProto((Widget, XtPointer, XtPointer));
-static void Home _ArgProto((Widget, XtPointer, XtPointer));
-static void Dup _ArgProto((Widget, XtPointer, XtPointer));
-static void Help _ArgProto((Widget, XtPointer, XtPointer));
-static void AddMark _ArgProto((Widget, XtPointer, XtPointer));
-static void ViewMark _ArgProto((Widget, XtPointer, XtPointer));
-static void Bookmark _ArgProto((Widget, XtPointer, XtPointer));
-static void Source _ArgProto((Widget, XtPointer, XtPointer));
-static void Save _ArgProto((Widget, XtPointer, XtPointer));
-static void Go _ArgProto((Widget, XtPointer, XtPointer));
+static void Quit(Widget, XtPointer, XtPointer);
+static void Back(Widget, XtPointer, XtPointer);
+static void Reload(Widget, XtPointer, XtPointer);
+static void Cancel(Widget, XtPointer, XtPointer);
+static void Home(Widget, XtPointer, XtPointer);
+static void Dup(Widget, XtPointer, XtPointer);
+static void Help(Widget, XtPointer, XtPointer);
+static void AddMark(Widget, XtPointer, XtPointer);
+static void ViewMark(Widget, XtPointer, XtPointer);
+static void Bookmark(Widget, XtPointer, XtPointer);
+static void Source(Widget, XtPointer, XtPointer);
+static void Save(Widget, XtPointer, XtPointer);
+static void Go(Widget, XtPointer, XtPointer);
 
-static void OOpen _ArgProto((Widget, XtPointer, XtPointer));
-static void DOpen _ArgProto((Widget, XtPointer, XtPointer));
-static void Open _ArgProto((Widget, XtPointer, XtPointer));
+static void OOpen(Widget, XtPointer, XtPointer);
+static void DOpen(Widget, XtPointer, XtPointer);
+static void Open(Widget, XtPointer, XtPointer);
 
-static void OFind _ArgProto((Widget, XtPointer, XtPointer));
-static void DFind _ArgProto((Widget, XtPointer, XtPointer));
-static void Find _ArgProto((Widget, XtPointer, XtPointer));
+static void OFind(Widget, XtPointer, XtPointer);
+static void DFind(Widget, XtPointer, XtPointer);
+static void Find(Widget, XtPointer, XtPointer);
 
 /*
  * HeadCreate

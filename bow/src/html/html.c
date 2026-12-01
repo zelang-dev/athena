@@ -1,23 +1,7 @@
 /*
  * html.c
  *
- * libhtml - HTML->X renderer
- *
- * Copyright (c) 1994-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ * libhtml5 - HTML->X renderer
  */
 
 
@@ -27,19 +11,19 @@
 
 #include "html.h"
 
-static void EndTag _ArgProto((HTMLInfo, HTMLTag, MLElement));
-static void StartTag _ArgProto((HTMLInfo, HTMLTag, MLElement));
-static void AddObject _ArgProto((HTMLInfo, HTMLObjectType, void *));
-static void DoEnd _ArgProto((HTMLInfo, HTMLEnv, MLElement));
-static bool BoxifyObject _ArgProto((HTMLInfo, HTMLEnv, HTMLObject));
-static bool Boxify _ArgProto((HTMLInfo, HTMLEnv));
+static void EndTag(HTMLInfo, HTMLTag, MLElement);
+static void StartTag(HTMLInfo, HTMLTag, MLElement);
+static void AddObject(HTMLInfo, HTMLObjectType, void *);
+static void DoEnd(HTMLInfo, HTMLEnv, MLElement);
+static bool BoxifyObject(HTMLInfo, HTMLEnv, HTMLObject);
+static bool Boxify(HTMLInfo, HTMLEnv);
 
-static void HTMLDocumentBegin _ArgProto((HTMLInfo, HTMLEnv, MLElement));
-static void HTMLDocumentEnd _ArgProto((HTMLInfo, HTMLEnv, MLElement));
-static void HTMLDocumentAddBox _ArgProto((HTMLInfo, HTMLEnv, HTMLBox));
-static unsigned int HTMLDocumentWidth _ArgProto((HTMLInfo, HTMLEnv));
-static void Unboxify _ArgProto((HTMLInfo, HTMLEnv));
-static void PrintObject _ArgProto((HTMLObject));
+static void HTMLDocumentBegin(HTMLInfo, HTMLEnv, MLElement);
+static void HTMLDocumentEnd(HTMLInfo, HTMLEnv, MLElement);
+static void HTMLDocumentAddBox(HTMLInfo, HTMLEnv, HTMLBox);
+static unsigned int HTMLDocumentWidth(HTMLInfo, HTMLEnv);
+static void Unboxify(HTMLInfo, HTMLEnv);
+static void PrintObject(HTMLObject);
 
 #include "htmltags.h"
 

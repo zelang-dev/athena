@@ -1991,8 +1991,11 @@ ats_wnd ats_toolbar_set(ats_t *ui, ats_wnd on, _platform_cb button, char *imagef
 	ats_wnd w = XtVaCreateManagedWidget("toolbar", commandWidgetClass, on,
 		(!imagefile ? XtNbackground : XtNforeground), (!imagefile ? ATHENA_COLOR : color), NULL);
 
-	XtVaSetValues(w, (!imagefile ? XtNlabel : XtNbitmap),
-		(!imagefile ? tip : MwLoadPixmap(XtDisplay(on), color, imagefile)), NULL);
+	if (!imagefile)
+		XtVaSetValues(w, XtNlabel, tip, NULL);
+	else
+		XtVaSetValues(w, XtNbitmap, MwLoadPixmap(XtDisplay(on), color, imagefile), NULL);
+
 	if (ui->app->app_data && ((ui->bar_info && ui->bar_info->override))
 		|| (!ui->web->priv.context && ui->web->showtoolbar && ui->web->priv.webview))
 		XtAddCallback(w, XtNcallback, button, (XtPointer)ui->app->app_data);
