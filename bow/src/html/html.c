@@ -446,6 +446,8 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 		if (!cenv->visited) {
 			cenv->ff = env->ff;
 			cenv->hidden = env->hidden;
+			cenv->has_fg = env->has_fg;
+			cenv->fg = env->fg;
 			cenv->anchor = env->anchor;
 			cenv->fi = HTMLDupFont(li, env->fi);
 
@@ -469,6 +471,10 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 		}
 		CSSSetSelector(cs, cenv->tag->name, sel_id, sel_class, NULL);
 		GListAddHead(li->selectors, cs);
+
+		if (first_elem != NULL) {
+			HTMLResolveColor(li, cenv, first_elem);
+		}
 
 		if (cenv->tag->id == TAG_NOSCRIPT || cenv->tag->id == TAG_TEMPLATE ||
 			cenv->tag->id == TAG_SVG || cenv->tag->id == TAG_MATH ||

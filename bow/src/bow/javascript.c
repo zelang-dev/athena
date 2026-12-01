@@ -2504,6 +2504,22 @@ static JSValue js_canvas_get_context(JSContext *ctx, JSValueConst this_val, int 
  * Event Listeners & Event Dispatching
  * ============================================================================ */
 
+static const char *normalize_event_type(const char *type) {
+	if (!type)
+		return NULL;
+	if (strcmp(type, "onclick") == 0 ||
+		strcmp(type, "onmousemove") == 0 ||
+		strcmp(type, "onmouseover") == 0 ||
+		strcmp(type, "onmouseout") == 0 ||
+		strcmp(type, "onmousedown") == 0 ||
+		strcmp(type, "onmouseup") == 0 ||
+		strcmp(type, "onkeydown") == 0 ||
+		strcmp(type, "onkeyup") == 0 ||
+		strcmp(type, "onload") == 0)
+		return type + 2;
+	return type;
+}
+
 static JSValue js_dom_add_eventlistener(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
 	if (argc < 2)
 		return JS_EXCEPTION;
@@ -2512,8 +2528,9 @@ static JSValue js_dom_add_eventlistener(JSContext *ctx, JSValueConst this_val, i
 	if (!node || !JS_IsFunction(ctx, argv[1]))
 		return JS_UNDEFINED;
 
-	const char *type = JS_ToCString(ctx, argv[0]);
-	if (type) {
+	const char *raw_type = JS_ToCString(ctx, argv[0]);
+	if (raw_type) {
+		const char *type = normalize_event_type(raw_type);
 		const char *id_val = dom_get_attr(node, "id");
 		JS_Listener *listener = calloc(1, sizeof(JS_Listener));
 		listener->type = strdup(type);
@@ -2522,7 +2539,7 @@ static JSValue js_dom_add_eventlistener(JSContext *ctx, JSValueConst this_val, i
 		listener->next = node->listeners;
 		node->listeners = listener;
 
-		JS_FreeCString(ctx, type);
+		JS_FreeCString(ctx, raw_type);
 	}
 
 	return JS_UNDEFINED;
@@ -2536,8 +2553,9 @@ static JSValue js_dom_remove_eventlistener(JSContext *ctx, JSValueConst this_val
 	if (!node)
 		return JS_UNDEFINED;
 
-	const char *type = JS_ToCString(ctx, argv[0]);
-	if (type) {
+	const char *raw_type = JS_ToCString(ctx, argv[0]);
+	if (raw_type) {
+		const char *type = normalize_event_type(raw_type);
 		JS_Listener *prev = NULL;
 		JS_Listener *curr = node->listeners;
 		while (curr) {
@@ -2556,7 +2574,7 @@ static JSValue js_dom_remove_eventlistener(JSContext *ctx, JSValueConst this_val
 			prev = curr;
 			curr = curr->next;
 		}
-		JS_FreeCString(ctx, type);
+		JS_FreeCString(ctx, raw_type);
 	}
 	return JS_UNDEFINED;
 }

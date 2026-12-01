@@ -109,6 +109,33 @@ static bool HTMLIsBlockDisplay(HTMLInfo li, MLElement p) {
 		strcasecmp(val, "grid") == 0);
 }
 
+static bool HTMLIsFlexRow(HTMLInfo li, MLElement p) {
+	char *disp = HTMLGetCSSProp(li, p, "display");
+	if (disp == NULL)
+		return(false);
+	if (strcasecmp(disp, "flex") != 0 && strcasecmp(disp, "inline-flex") != 0)
+		return(false);
+	char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
+	return(fdir == NULL || strcasecmp(fdir, "row") == 0 || strcasecmp(fdir, "row-reverse") == 0);
+}
+
+void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
+	char *val;
+	Pixel pixel;
+
+	if (li == NULL || env == NULL || p == NULL)
+		return;
+
+	val = HTMLGetCSSProp(li, p, "color");
+	if (val == NULL && env->tag != NULL && HTMLTagToID(env->tag) == TAG_FONT)
+		val = MLFindAttribute(p, "color");
+
+	if (val != NULL && *val != '\0' && GUIGetNamedColor(li->wd, val, &pixel) == 0) {
+		env->has_fg = true;
+		env->fg = pixel;
+	}
+}
+
 HTMLFlowAlign HTMLResolveAlignment(HTMLInfo li, HTMLEnv env, MLElement p, HTMLFlowAlign default_align) {
 	char *val;
 	HTMLAttribID aid;
@@ -259,7 +286,9 @@ void HTMLCenterEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
-	env->is_inline = HTMLIsInlineDisplay(li, p);
+	env->is_flex_row = HTMLIsFlexRow(li, p);
+	env->is_inline = HTMLIsInlineDisplay(li, p) ||
+		(env->penv != NULL && env->penv->is_flex_row);
 
 	if (!env->is_inline)
 		HTMLAddLineBreak(li, env);
@@ -273,7 +302,8 @@ void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 void HTMLSpanBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
-	if (HTMLIsBlockDisplay(li, p)) {
+	env->is_flex_row = HTMLIsFlexRow(li, p);
+	if (HTMLIsBlockDisplay(li, p) && !(env->penv != NULL && env->penv->is_flex_row)) {
 		env->is_inline = false;
 		HTMLAddLineBreak(li, env);
 	} else {

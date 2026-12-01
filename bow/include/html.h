@@ -141,6 +141,9 @@ struct HTMLEnvP
   bool              visited;               /* used by boxify functions */
   bool              hidden;                /* true when inside display:none / hidden / noscript / svg */
   bool              is_inline;             /* true when block tag has inline/inline-block display */
+  bool              is_flex_row;           /* true when display:flex/inline-flex with row direction */
+  bool              has_fg;                /* true when CSS/font color is set */
+  Pixel             fg;                    /* resolved text foreground color */
   MLElement         anchor;                /* anchor to use in environment */
   HTMLFont          fi;                    /* font to use in environment */
   HTMLFlowAlign     ff;                    /* alignment in flow box */
@@ -494,6 +497,7 @@ void HTMLCenterBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLCenterEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLNoop(HTMLInfo, HTMLEnv, MLElement);
 bool HTMLIsHiddenElement(HTMLInfo, MLElement);
+void HTMLResolveColor(HTMLInfo, HTMLEnv, MLElement);
 
 /*
  * table.c

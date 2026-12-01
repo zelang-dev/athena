@@ -477,6 +477,8 @@ void HTMLRepaintFromDOM(HTMLInfo li) {
 		GUIGetScrollPosition(li->wd, &(li->ps->x), &(li->ps->y));
 	}
 
+	li->is_repainting = true;
+
 	/* Tear down old boxes and ML scanner */
 	if (li->firstbox != NULL) {
 		HTMLDestroyBox(li, li->firstbox);
@@ -499,7 +501,6 @@ void HTMLRepaintFromDOM(HTMLInfo li) {
 	li->endstack = GListCreateX(li->mp);
 	li->alist = GListCreateX(li->mp);
 
-	li->is_repainting = true;
 	li->hs = MLInit(HTMLHandler, li);
 	HTMLStart(li);
 

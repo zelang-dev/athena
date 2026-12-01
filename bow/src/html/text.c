@@ -66,9 +66,63 @@ static void RenderText(HTMLInfo li, HTMLBox box, Region r) {
 			x + box->width, y + font->descent - 1);
 
 		XSetForeground(li->dpy, li->gc, li->fg);
+	} else if (box->env->has_fg) {
+		XSetForeground(li->dpy, li->gc, box->env->fg);
+		XDrawString(li->dpy, li->win, li->gc, x, y, ts->s, (int)ts->len);
+		XSetForeground(li->dpy, li->gc, li->fg);
 	} else {
 		XDrawString(li->dpy, li->win, li->gc, x, y, ts->s, (int)ts->len);
 	}
+}
+
+/*
+ * Decode UTF-8 bytes into ISO-8859-1 for X11 core fonts (XDrawString).
+ * Output length is always <= slen.
+ */
+static char *utf8_to_latin1(MemPool mp, const char *s, size_t slen, size_t *out_len) {
+	char *out = (char *)MPGet(mp, slen + 1);
+	size_t i = 0, j = 0;
+
+	while (i < slen) {
+		unsigned char c = (unsigned char)s[i];
+		if (c < 0x80) {
+			out[j++] = (char)c;
+			i++;
+		} else if ((c & 0xE0) == 0xC0 && i + 1 < slen &&
+			   ((unsigned char)s[i + 1] & 0xC0) == 0x80) {
+			unsigned int cp = ((c & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F);
+			out[j++] = (cp <= 0xFF) ? (char)(unsigned char)cp : '?';
+			i += 2;
+		} else if ((c & 0xF0) == 0xE0 && i + 2 < slen &&
+			   ((unsigned char)s[i + 1] & 0xC0) == 0x80 &&
+			   ((unsigned char)s[i + 2] & 0xC0) == 0x80) {
+			unsigned int cp = ((c & 0x0F) << 12) |
+				(((unsigned char)s[i + 1] & 0x3F) << 6) |
+				((unsigned char)s[i + 2] & 0x3F);
+			if (cp == 0x2013 || cp == 0x2014 || cp == 0x2212)
+				out[j++] = '-';
+			else if (cp == 0x2018 || cp == 0x2019)
+				out[j++] = '\'';
+			else if (cp == 0x201C || cp == 0x201D)
+				out[j++] = '"';
+			else if (cp == 0x2022)
+				out[j++] = '*';
+			else if (cp == 0x2026)
+				out[j++] = '.';
+			else
+				out[j++] = '?';
+			i += 3;
+		} else if ((c & 0xF8) == 0xF0 && i + 3 < slen) {
+			out[j++] = '?';
+			i += 4;
+		} else {
+			out[j++] = (char)c;
+			i++;
+		}
+	}
+	out[j] = '\0';
+	*out_len = j;
+	return out;
 }
 
 /*
@@ -85,10 +139,7 @@ HTMLBox HTMLCreateTextBox(HTMLInfo li, HTMLEnv env, char *s, size_t slen) {
 		slen = 1;
 		bflags = BOX_SPACE;
 	} else {
-		char *copy = (char *)MPGet(li->mp, slen + 1);
-		memcpy(copy, s, slen);
-		copy[slen] = '\0';
-		s = copy;
+		s = utf8_to_latin1(li->mp, s, slen, &slen);
 		bflags = BOX_NONE;
 	}
 

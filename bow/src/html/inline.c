@@ -433,6 +433,10 @@ static void HandleInlineReload(HTMLInfo li, BowRequest *wr) {
 	return;
 }
 
+static Pixmap g_saved_canvas_pixmap = None;
+static unsigned int g_saved_canvas_w = 0;
+static unsigned int g_saved_canvas_h = 0;
+
 static void DestroyCanvas(HTMLInfo li, HTMLBox box) {
 	HTMLCanvasData *cd = (HTMLCanvasData *)box->closure;
 
@@ -448,7 +452,15 @@ static void DestroyCanvas(HTMLInfo li, HTMLBox box) {
 	}
 
 	if (cd->pixmap != None) {
-		XFreePixmap(li->dpy, cd->pixmap);
+		if (li->is_repainting) {
+			if (g_saved_canvas_pixmap != None)
+				XFreePixmap(li->dpy, g_saved_canvas_pixmap);
+			g_saved_canvas_pixmap = cd->pixmap;
+			g_saved_canvas_w = cd->width;
+			g_saved_canvas_h = cd->height;
+		} else {
+			XFreePixmap(li->dpy, cd->pixmap);
+		}
 		cd->pixmap = None;
 	}
 }
@@ -535,8 +547,20 @@ void HTMLCanvas(HTMLInfo li, HTMLEnv env, MLElement p) {
 		cd->width, cd->height,
 		DefaultDepth(li->dpy, screen));
 	cd->gc = XCreateGC(li->dpy, cd->pixmap, 0, NULL);
-	XSetForeground(li->dpy, cd->gc, WhitePixel(li->dpy, screen));
-	XFillRectangle(li->dpy, cd->pixmap, cd->gc, 0, 0, cd->width, cd->height);
+	if (li->is_repainting && g_saved_canvas_pixmap != None &&
+		g_saved_canvas_w == cd->width && g_saved_canvas_h == cd->height) {
+		XCopyArea(li->dpy, g_saved_canvas_pixmap, cd->pixmap, cd->gc,
+			0, 0, cd->width, cd->height, 0, 0);
+		XFreePixmap(li->dpy, g_saved_canvas_pixmap);
+		g_saved_canvas_pixmap = None;
+	} else {
+		if (g_saved_canvas_pixmap != None) {
+			XFreePixmap(li->dpy, g_saved_canvas_pixmap);
+			g_saved_canvas_pixmap = None;
+		}
+		XSetForeground(li->dpy, cd->gc, WhitePixel(li->dpy, screen));
+		XFillRectangle(li->dpy, cd->pixmap, cd->gc, 0, 0, cd->width, cd->height);
+	}
 
 	bool centered = canvas_is_centered_block(li, env, p);
 
