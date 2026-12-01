@@ -48,6 +48,7 @@ struct JS_CanvasContext {
 	char stroke_style[64];
 	char fill_style[64];
 	int canvas_w, canvas_h;
+	bool is_prelayout;
 };
 
 typedef enum {
@@ -100,6 +101,7 @@ struct QJS_Info {
 	JS_Task *task_queue;
 	QJSTimerData *timers;
 	pthread_mutex_t task_mutex;
+	bool in_initial_scripts;
 };
 
 /* Additional DOM helper functions implemented in html5.c */
@@ -109,6 +111,7 @@ void dom_set_outer_html(HtmlDom_t *node, const char *html);
 HtmlDom_t *dom_clone_node(const HtmlDom_t *node, bool deep);
 void qjs_bind_dom(bow_t web, HtmlDom_t *dom);
 void qjs_fire_onload(bow_t web);
+void qjs_canvas_consume_prelayout(Display *dpy, Pixmap dst_pixmap, GC dst_gc, unsigned int w, unsigned int h);
 void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, int width, int height);
 
 #endif /* _JAVASCRIPT_P_H__ */

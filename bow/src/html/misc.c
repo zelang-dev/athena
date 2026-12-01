@@ -119,6 +119,43 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 		env->has_fg = true;
 		env->fg = pixel;
 	}
+
+	val = HTMLGetCSSProp(li, p, "background-color");
+	if (val == NULL)
+		val = HTMLGetCSSProp(li, p, "background");
+	if (val == NULL)
+		val = MLFindAttribute(p, "bgcolor");
+
+	if (val != NULL && *val != '\0') {
+		/* Extract first color token (e.g. "#333" from "#333 no-repeat") */
+		char tok[64];
+		size_t i = 0;
+		while (*val == ' ' || *val == '\t')
+			val++;
+		if (strncasecmp(val, "rgb(", 4) == 0) {
+			while (val[i] && val[i] != ')' && i < sizeof(tok) - 2) {
+				tok[i] = val[i];
+				i++;
+			}
+			if (val[i] == ')')
+				tok[i++] = ')';
+		} else {
+			while (val[i] && !isspace((unsigned char)val[i]) && i < sizeof(tok) - 1) {
+				tok[i] = val[i];
+				i++;
+			}
+		}
+		tok[i] = '\0';
+		if (tok[0] != '\0' && GUIGetNamedColor(li->wd, tok, &pixel) == 0) {
+			env->has_bg = true;
+			env->bg = pixel;
+			if (env->tag != NULL && HTMLTagToID(env->tag) == TAG_BODY) {
+				li->bg = pixel;
+				if (li->dpy != NULL && li->win != None)
+					XSetWindowBackground(li->dpy, li->win, pixel);
+			}
+		}
+	}
 }
 
 HTMLFlowAlign HTMLResolveAlignment(HTMLInfo li, HTMLEnv env, MLElement p, HTMLFlowAlign default_align) {

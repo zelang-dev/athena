@@ -432,6 +432,8 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 			cenv->hidden = env->hidden;
 			cenv->has_fg = env->has_fg;
 			cenv->fg = env->fg;
+			cenv->has_bg = env->has_bg;
+			cenv->bg = env->bg;
 			cenv->anchor = env->anchor;
 			cenv->fi = HTMLDupFont(li, env->fi);
 

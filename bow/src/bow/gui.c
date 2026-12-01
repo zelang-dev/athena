@@ -221,12 +221,47 @@ void GUISetDimensions(BowGUI wd, unsigned int width, unsigned int height) {
 int GUIGetNamedColor(BowGUI wd, char *name, Pixel *_pixel) {
 	XColor sxc, exc;
 	Display *dpy = XtDisplay(wd->www);
+	char hexbuf[8];
+	const char *lookup = name;
 
-	XAllocNamedColor(dpy, DefaultColormap(dpy, DefaultScreen(dpy)),
-		name, &sxc, &exc);
+	if (!name || !*name)
+		return(-1);
+
+	while (*lookup == ' ' || *lookup == '\t')
+		lookup++;
+
+	if (strcasecmp(lookup, "transparent") == 0 ||
+		strcasecmp(lookup, "none") == 0 ||
+		strcasecmp(lookup, "inherit") == 0 ||
+		strcasecmp(lookup, "initial") == 0)
+		return(-1);
+
+	/* Expand 3-digit CSS hex (#RGB -> #RRGGBB) */
+	if (lookup[0] == '#' && isxdigit((unsigned char)lookup[1]) &&
+		isxdigit((unsigned char)lookup[2]) && isxdigit((unsigned char)lookup[3]) &&
+		(lookup[4] == '\0' || isspace((unsigned char)lookup[4]))) {
+		hexbuf[0] = '#';
+		hexbuf[1] = lookup[1]; hexbuf[2] = lookup[1];
+		hexbuf[3] = lookup[2]; hexbuf[4] = lookup[2];
+		hexbuf[5] = lookup[3]; hexbuf[6] = lookup[3];
+		hexbuf[7] = '\0';
+		lookup = hexbuf;
+	} else if (strncasecmp(lookup, "rgb(", 4) == 0) {
+		int r = 0, g = 0, b = 0;
+		if (sscanf(lookup + 4, "%d , %d , %d", &r, &g, &b) == 3) {
+			if (r < 0) r = 0; if (r > 255) r = 255;
+			if (g < 0) g = 0; if (g > 255) g = 255;
+			if (b < 0) b = 0; if (b > 255) b = 255;
+			snprintf(hexbuf, sizeof(hexbuf), "#%02x%02x%02x", r, g, b);
+			lookup = hexbuf;
+		}
+	}
+
+	if (XAllocNamedColor(dpy, DefaultColormap(dpy, DefaultScreen(dpy)),
+		lookup, &sxc, &exc) == 0)
+		return(-1);
 
 	*_pixel = sxc.pixel;
-
 	return(0);
 }
 

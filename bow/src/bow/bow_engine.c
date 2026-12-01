@@ -296,6 +296,8 @@ static void bow_engine_html5_pipeline(MLState hs, bow_t web,
 
 	/* 3. Run JavaScript (non-fatal) */
 	if (web) {
+		if (web->qjs)
+			web->qjs->in_initial_scripts = true;
 		if (!bow_engine_run_scripts(web, dom)) {
 			/*
 			 * QJS failed to init – script execution is skipped but we
@@ -303,6 +305,8 @@ static void bow_engine_html5_pipeline(MLState hs, bow_t web,
 			 */
 			fprintf(stderr, "bow_engine: JS execution skipped (QJS unavailable)\n");
 		}
+		if (web->qjs)
+			web->qjs->in_initial_scripts = false;
 	}
 
 	/* 4. Serialise the (possibly mutated) DOM */

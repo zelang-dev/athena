@@ -144,6 +144,8 @@ struct HTMLEnvP
   bool              is_flex_row;           /* true when display:flex/inline-flex with row direction */
   bool              has_fg;                /* true when CSS/font color is set */
   Pixel             fg;                    /* resolved text foreground color */
+  bool              has_bg;                /* true when CSS/bgcolor background is set */
+  Pixel             bg;                    /* resolved background color */
   MLElement         anchor;                /* anchor to use in environment */
   HTMLFont          fi;                    /* font to use in environment */
   HTMLFlowAlign     ff;                    /* alignment in flow box */

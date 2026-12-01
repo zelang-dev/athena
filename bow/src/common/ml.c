@@ -39,6 +39,8 @@ typedef enum {
 	MLS_PSCOMMENT,              /* possible start comment */
 	MLS_PECOMMENT,              /* possible end comment */
 	MLS_COMMENT,                /* inside comment */
+	MLS_RAW_SCRIPT,             /* raw text inside <script>...</script> */
+	MLS_RAW_STYLE,              /* raw text inside <style>...</style> */
 	MLS_DATA,                   /* between tags */
 	MLS_START                   /* start state */
 } MLStateID;
@@ -478,9 +480,21 @@ void hs_handle_data(MLState hs, char *data, size_t len, bool dend) {
 			if (*cp == '<') hs->off++;
 			else if (*cp == '>') {
 				poff = hs_pop(hs);
-				n = hs_create_tag(hs, hs->data + poff, hs->off - poff + 1);
+				size_t tlen = hs->off - poff + 1;
+				n = hs_create_tag(hs, hs->data + poff, tlen);
 				hs_add_element(hs, n);
 				hs->off++;
+				if (n != NULL && n->type == ML_BEGINTAG &&
+					n->ta != NULL && n->ta->name != NULL &&
+					!(tlen >= 2 && hs->data[poff + tlen - 2] == '/')) {
+					if (strcasecmp(n->ta->name, "script") == 0) {
+						hs_push(hs, MLS_RAW_SCRIPT);
+						continue;
+					} else if (strcasecmp(n->ta->name, "style") == 0) {
+						hs_push(hs, MLS_RAW_STYLE);
+						continue;
+					}
+				}
 				hs_push(hs, MLS_DATA);
 			} else if (*cp == '-') {
 				hs_push(hs, MLS_PSCOMMENT);
@@ -492,6 +506,21 @@ void hs_handle_data(MLState hs, char *data, size_t len, bool dend) {
 				hs_push(hs, MLS_AVS);
 				hs->off++;
 			} else hs->off++;
+		} else if (IN_STATE(hs, MLS_RAW_SCRIPT) || IN_STATE(hs, MLS_RAW_STYLE)) {
+			const char *endtag = IN_STATE(hs, MLS_RAW_SCRIPT) ? "</script" : "</style";
+			size_t elen = strlen(endtag);
+			if (*cp == '<' && hs->off + elen < len &&
+				strncasecmp(cp, endtag, elen) == 0 &&
+				(cp[elen] == '>' || isspace((unsigned char)cp[elen]))) {
+				poff = hs_pop(hs);
+				if (hs->off > poff) {
+					n = hs_create_element(hs, hs->data + poff, hs->off - poff);
+					n->type = ML_DATA;
+					hs_add_element(hs, n);
+				}
+				hs_push(hs, MLS_TAG);
+			}
+			hs->off++;
 		} else if (IN_STATE(hs, MLS_PSCOMMENT)) {
 			hs_pop(hs);
 			if (*cp == '-') {
@@ -508,14 +537,12 @@ void hs_handle_data(MLState hs, char *data, size_t len, bool dend) {
 			if (*cp == '\'') {
 				hs_pop(hs);
 				hs->off++;
-			} else if (*cp == '>')  hs_pop(hs);
-			else hs->off++;
+			} else hs->off++;
 		} else if (IN_STATE(hs, MLS_AVD)) {
 			if (*cp == '"') {
 				hs_pop(hs);
 				hs->off++;
-			} else if (*cp == '>')  hs_pop(hs);
-			else hs->off++;
+			} else hs->off++;
 		} else if (IN_STATE(hs, MLS_COMMENT)) {
 			if (*cp == '-') hs_push(hs, MLS_PECOMMENT);
 			hs->off++;

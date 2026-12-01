@@ -279,6 +279,12 @@ void qjs_exit(void) {
 	gl_ctx.dom_root = NULL;
 
 	if (gl_ctx.canvas) {
+		if (gl_ctx.canvas->is_prelayout && gl_ctx.canvas->display) {
+			if (gl_ctx.canvas->gc)
+				XFreeGC(gl_ctx.canvas->display, gl_ctx.canvas->gc);
+			if (gl_ctx.canvas->buffer != None)
+				XFreePixmap(gl_ctx.canvas->display, gl_ctx.canvas->buffer);
+		}
 		if (gl_ctx.canvas->path_points)
 			free(gl_ctx.canvas->path_points);
 		if (gl_ctx.canvas->segments)
@@ -2372,15 +2378,41 @@ static void qjs_canvas_handler(Widget w, XtPointer closure, XEvent *xe, Boolean 
 	qjs_mouse_event(w, closure, xe);
 }
 
+static void qjs_canvas_free_prelayout(void) {
+	JS_Canvas *cctx = gl_ctx.canvas;
+	if (!cctx || !cctx->is_prelayout)
+		return;
+	if (cctx->display) {
+		if (cctx->gc)
+			XFreeGC(cctx->display, cctx->gc);
+		if (cctx->buffer != None)
+			XFreePixmap(cctx->display, cctx->buffer);
+	}
+	cctx->gc = NULL;
+	cctx->buffer = None;
+	cctx->is_prelayout = false;
+}
+
+void qjs_canvas_consume_prelayout(Display *dpy, Pixmap dst_pixmap, GC dst_gc, unsigned int w, unsigned int h) {
+	JS_Canvas *cctx = gl_ctx.canvas;
+	if (!cctx || !cctx->is_prelayout || cctx->buffer == None)
+		return;
+	if (dpy && dst_pixmap != None && dst_gc &&
+		cctx->canvas_w == (int)w && cctx->canvas_h == (int)h) {
+		XCopyArea(dpy, cctx->buffer, dst_pixmap, dst_gc, 0, 0, w, h, 0, 0);
+	}
+	qjs_canvas_free_prelayout();
+}
+
 void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, int width, int height) {
 	if (gl_ctx.canvas) {
+		qjs_canvas_free_prelayout();
 		gl_ctx.canvas->display = dpy;
-		if (!pixmap)
-			pixmap = (Pixmap)win;
-
-		gl_ctx.canvas->buffer = pixmap;
-		gl_ctx.canvas->gc = gc;
 		gl_ctx.canvas->window = win;
+		/* Never alias buffer/gc to the main window or page GC when pixmap is 0 */
+		gl_ctx.canvas->buffer = pixmap;
+		gl_ctx.canvas->gc = pixmap ? gc : NULL;
+		gl_ctx.canvas->is_prelayout = false;
 		if (!gl_ctx.canvas->canvas) {
 			gl_ctx.canvas->canvas = w;
 			ats_keybutton_set(w, qjs_canvas_handler, NULL);
@@ -2398,6 +2430,8 @@ static JSValue js_fillRect(JSContext *ctx, JSValueConst this_val,
 	JS_Canvas *cctx = gl_ctx.canvas;
 	if (!cctx)
 		return JS_ThrowTypeError(ctx, "Invalid Canvas context");
+	if (!cctx->display || cctx->buffer == None || !cctx->gc)
+		return JS_UNDEFINED;
 
 	int x, y, w, h;
 	if (argc < 4 ||
@@ -2494,6 +2528,28 @@ static JSValue create_canvas_context(JSContext *ctx, JSValue obj) {
 
 static JSValue js_canvas_get_context(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
 	(void)argc; (void)argv;
+	JS_Canvas *cctx = gl_ctx.canvas;
+	if (cctx && cctx->buffer == None && cctx->display && cctx->window != None) {
+		HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.canvas_class_id);
+		int cw = 300, ch = 150;
+		if (node) {
+			const char *ws = dom_get_attr(node, "width");
+			const char *hs = dom_get_attr(node, "height");
+			if (ws && atoi(ws) > 0) cw = atoi(ws);
+			if (hs && atoi(hs) > 0) ch = atoi(hs);
+		}
+		int screen = DefaultScreen(cctx->display);
+		cctx->buffer = XCreatePixmap(cctx->display, cctx->window,
+			(unsigned int)cw, (unsigned int)ch,
+			(unsigned int)DefaultDepth(cctx->display, screen));
+		cctx->gc = XCreateGC(cctx->display, cctx->buffer, 0, NULL);
+		XSetForeground(cctx->display, cctx->gc, WhitePixel(cctx->display, screen));
+		XFillRectangle(cctx->display, cctx->buffer, cctx->gc, 0, 0,
+			(unsigned int)cw, (unsigned int)ch);
+		cctx->canvas_w = cw;
+		cctx->canvas_h = ch;
+		cctx->is_prelayout = true;
+	}
 	JSValue ctx_obj = JS_NewObject(ctx);
 	create_canvas_context(ctx, ctx_obj);
 	JS_SetPropertyStr(ctx, ctx_obj, "canvas", JS_DupValue(ctx, this_val));
@@ -3342,8 +3398,8 @@ static JSValue js_document_write(JSContext *ctx, JSValueConst this_val, int argc
 
 	free(buf);
 
-	/* Repaint so visible output updates */
-	if (web && web->active_html)
+	/* Repaint so visible output updates (skip during initial script pass before MLEndData) */
+	if (!gl_ctx.in_initial_scripts && web && web->active_html)
 		HTMLRepaintFromDOM((HTMLInfo)web->active_html);
 
 	return JS_UNDEFINED;

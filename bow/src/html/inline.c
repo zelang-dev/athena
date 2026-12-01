@@ -560,6 +560,7 @@ void HTMLCanvas(HTMLInfo li, HTMLEnv env, MLElement p) {
 		}
 		XSetForeground(li->dpy, cd->gc, WhitePixel(li->dpy, screen));
 		XFillRectangle(li->dpy, cd->pixmap, cd->gc, 0, 0, cd->width, cd->height);
+		qjs_canvas_consume_prelayout(li->dpy, cd->pixmap, cd->gc, cd->width, cd->height);
 	}
 
 	bool centered = canvas_is_centered_block(li, env, p);

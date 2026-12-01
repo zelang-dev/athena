@@ -103,10 +103,42 @@ static void RenderFlow(HTMLInfo li, HTMLBox box, Region r) {
 	HTMLBox c;
 	HCons *hc;
 
+	if (box->env != NULL && box->env->has_bg) {
+		XSetForeground(li->dpy, li->gc, box->env->bg);
+		XFillRectangle(li->dpy, li->win, li->gc,
+			box->x, box->y, box->width, box->height);
+		XSetForeground(li->dpy, li->gc, li->fg);
+	}
+
 	for (hl = (HLine *)GListGetHead(hf->lines); hl != NULL;
 		hl = (HLine *)GListGetNext(hf->lines)) {
 		if (XRectInRegion(r, hl->x, hl->y,
 			hl->width, hl->height) != RectangleOut) {
+			/* Paint block/inline background colors for this line before drawing boxes */
+			for (c = (HTMLBox)GListGetHead(hl->boxes); c != NULL;
+				c = (HTMLBox)GListGetNext(hl->boxes)) {
+				if (c->env != NULL && c->env->has_bg && c->env->bg != li->bg) {
+					HTMLTagID tid = c->env->tag ? HTMLTagToID(c->env->tag) : 0;
+					if (!c->env->is_inline && tid != TAG_BODY && tid != TAG_HTML) {
+						unsigned int bw = box->width > 0 ? box->width : hl->width;
+						XSetForeground(li->dpy, li->gc, c->env->bg);
+						XFillRectangle(li->dpy, li->win, li->gc,
+							box->x, hl->y, bw, hl->height);
+						XSetForeground(li->dpy, li->gc, li->fg);
+						break;
+					}
+				}
+			}
+			for (c = (HTMLBox)GListGetHead(hl->boxes); c != NULL;
+				c = (HTMLBox)GListGetNext(hl->boxes)) {
+				if (c->env != NULL && c->env->has_bg && c->env->bg != li->bg &&
+					c->env->is_inline && c->width > 0) {
+					XSetForeground(li->dpy, li->gc, c->env->bg);
+					XFillRectangle(li->dpy, li->win, li->gc,
+						c->x, hl->y, c->width, hl->height);
+					XSetForeground(li->dpy, li->gc, li->fg);
+				}
+			}
 			if (li->flowDebug) {
 				XDrawRectangle(li->dpy, li->win, li->gc,
 					hl->x, hl->y, hl->width, hl->height);
