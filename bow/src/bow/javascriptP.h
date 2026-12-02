@@ -67,10 +67,11 @@ struct HtmlNode_S {
 	HtmlNodeType type;
 	HTMLTagID tag_id;
 
-	int x, y, width, height;
 	char *tag_name;
 	char *text;
 
+	HTMLBox box;
+	MLElement ml;
 	HtmlAttr *attrs;
 	HtmlDom_t *parent;
 	HtmlDom_t *first_child;

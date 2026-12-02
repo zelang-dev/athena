@@ -614,14 +614,19 @@ static HtmlDom_t *find_clicked_node(HtmlDom_t *node, int mx, int my) {
 			hit = child_hit;
 		c = c->next_sibling;
 	}
+
 	if (hit)
 		return hit;
 
-	int ay = node->y - gl_ctx.scroll_offset_y;
-	if (node->type == NODE_ELEMENT &&
-		mx >= node->x && mx <= node->x + node->width &&
-		my >= ay && my <= ay + node->height) {
-		return node;
+	if (node->box) {
+		int ay = node->box->y - gl_ctx.scroll_offset_y;
+		if (node->type == NODE_ELEMENT
+			&& mx >= node->box->x
+			&& mx <= node->box->x + node->box->width
+			&& my >= ay
+			&& my <= ay + node->box->height) {
+			return node;
+		}
 	}
 
 	return NULL;
@@ -750,6 +755,7 @@ void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev) {
 		int mx = ev->xbutton.x, my = ev->xbutton.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
 		if (target && gl_ctx.ctx) {
+			trace;
 			dispatch_mouse_event(gl_ctx.ctx, target, "mousedown", mx, my, ev->xbutton.button);
 			if (ev->xbutton.button == Button3)
 				dispatch_mouse_event(gl_ctx.ctx, target, "contextmenu", mx, my, ev->xbutton.button);
@@ -2138,6 +2144,10 @@ static JSValue js_dom_get_elements_by_name(JSContext *ctx, JSValueConst this_val
 	return arr;
 }
 
+FORCEINLINE HtmlDom_t *qjs_htmldom_get(const char *id) {
+	return find_dom_by_id(gl_ctx.dom_root, id);
+}
+
 static JSValue js_dom_get_element_by_id(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
 	(void)this_val;
 	if (argc < 1)
@@ -2147,7 +2157,7 @@ static JSValue js_dom_get_element_by_id(JSContext *ctx, JSValueConst this_val, i
 	if (!id)
 		return JS_NULL;
 
-	HtmlDom_t *found = find_dom_by_id(gl_ctx.dom_root, id);
+	HtmlDom_t *found = qjs_htmldom_get(id);
 	JS_FreeCString(ctx, id);
 	if (!found)
 		return JS_NULL;

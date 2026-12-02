@@ -314,6 +314,8 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 	if (!env->is_inline)
 		HTMLAddLineBreak(li, env);
+
+	dom_tagged(p, li->box, "id");
 }
 
 void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {

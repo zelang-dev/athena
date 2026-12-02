@@ -138,6 +138,7 @@ HTMLBox HTMLCreateTextBox(HTMLInfo li, HTMLEnv env, char *s, size_t slen) {
 	box->width = XTextWidth(font, s, slen);
 	box->height = font->ascent + font->descent + li->textLineSpace;
 	box->baseline = font->ascent + li->textLineSpace;
+	li->box = box;
 
 	return(box);
 }
@@ -267,6 +268,8 @@ void HTMLFillData(HTMLInfo li, HTMLEnv env, MLElement p) {
 			HTMLEnvAddBox(li, env, text_box);
 		}
 	}
+
+	dom_tagged(p, li->box, "id");
 }
 
 void HTMLPreBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
@@ -339,9 +342,8 @@ char *HTMLGetEnvText(MemPool mp, HTMLEnv env) {
  * HTMLAddLineBreak
  */
 void HTMLAddLineBreak(HTMLInfo li, HTMLEnv env) {
-	HTMLBox box;
-
-	box = HTMLCreateBox(li, env);
+	HTMLBox box = HTMLCreateBox(li, env);
+	li->box = box;
 	HTMLSetB(box, BOX_LINEBREAK);
 	HTMLEnvAddBox(li, env, box);
 }

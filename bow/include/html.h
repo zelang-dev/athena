@@ -245,7 +245,7 @@ struct HTMLInfoP
   MLState     hs;
   HTMLClass   lc;
   HTMLFont    cfi;
-  HTMLBox     firstbox;
+  HTMLBox     box, firstbox;
   HTMLState   ps;
 
   HTMLEnv     searchenv;
@@ -671,6 +671,8 @@ void dom_node_list_free(HtmlNodeList *list);
 /* DOM Serialization */
 
 char *dom_serialize(const HtmlDom_t *node, bool pretty);
+
+void dom_tagged(MLElement p, HTMLBox box, const char *id);
 
 #ifdef __cplusplus
 }

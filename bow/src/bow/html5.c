@@ -1838,3 +1838,12 @@ HtmlDom_t *dom_clone_node(const HtmlDom_t *node, bool deep) {
 
 	return clone;
 }
+
+void dom_tagged(MLElement p, HTMLBox box, const char *id) {
+	HtmlDom_t *found = NULL;
+	char *value = MLFindAttribute(p, "id");
+	if (value && (found = qjs_htmldom_get(value))) {
+		found->ml = p;
+		found->box = box;
+	}
+}

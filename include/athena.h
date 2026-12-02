@@ -957,6 +957,7 @@ C_API void qjs_free_console(bow_t web);
 C_API bool qjs_is_running(bow_t web);
 C_API bool qjs_is_module(const char *filepath);
 C_API HtmlDom_t *qjs_parse(bow_t web, const char *html);
+C_API HtmlDom_t *qjs_htmldom_get(const char *id);
 C_API void qjs_run_script(bow_t web, HtmlDom_t *parsed, const char *js, bool is_module);
 C_API void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev);
 C_API void qjs_exit(void);
