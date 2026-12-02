@@ -534,7 +534,6 @@ void WWWSetExposeCallback(Widget w, void (*callback)(), void *closure) {
 static void WWWExposeAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
 
-	qjs_mouse_event(w, rw->www.expose_closure, xe);
 	if (rw->www.expose_callback != NULL) {
 		(rw->www.expose_callback) (w, rw->www.expose_closure,
 			xe->xexpose.x, xe->xexpose.y,
@@ -561,7 +560,6 @@ static void WWWSelectAction(Widget w, XEvent *xe, String *params, Cardinal *num_
 static void WWWMotionAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
 
-	qjs_mouse_event(w, rw->www.motion_closure, xe);
 	if (rw->www.motion_callback != NULL) {
 		(rw->www.motion_callback) (w, rw->www.motion_closure,
 			xe->xmotion.x, xe->xmotion.y);

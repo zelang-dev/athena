@@ -671,11 +671,11 @@ static void dispatch_dom_event_internal(JSContext *ctx, HtmlDom_t *target, const
 							JSValue arg = event_obj;
 							JSValue ret = JS_Call(ctx, fn, this_elem, 1, &arg);
 							if (JS_IsException(ret)) {
-								dump_js_exception(ctx, "Inline onclick Exception", ret);
+								dump_js_exception(ctx, JS_NAME " Inline Exception", ret);
 							}
 							JS_FreeValue(ctx, ret);
 						} else if (JS_IsException(fn)) {
-							dump_js_exception(ctx, "Inline onclick Compile Exception", fn);
+							dump_js_exception(ctx, JS_NAME " Inline Compile Exception", fn);
 						}
 						JS_FreeValue(ctx, fn);
 					}
@@ -2416,6 +2416,8 @@ void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, in
 		if (!gl_ctx.canvas->canvas) {
 			gl_ctx.canvas->canvas = w;
 			ats_keybutton_set(w, qjs_canvas_handler, NULL);
+			ats_exposure_set(w, qjs_canvas_handler, NULL);
+			ats_motion_set(w, qjs_canvas_handler, NULL);
 		}
 
 		gl_ctx.canvas->canvas_h = height;
@@ -3492,7 +3494,7 @@ static void qjs_interfaces_set(JSContext *ctx, HtmlDom_t *root) {
 	JS_SetPropertyStr(ctx, global, "MutationObserver", obs_ctor);
 
 	JSValue extra_config = JS_NewObject(ctx);
-	JS_SetPropertyStr(ctx, extra_config, "engine", JS_NewString(ctx, "Bow 0.6.0-QuickJS"));
+	JS_SetPropertyStr(ctx, extra_config, "engine", JS_NewString(ctx, "Bow "BOW_VERSION"-"JS_NAME));
 	JS_SetPropertyStr(ctx, global, "sysConfig", extra_config);
 	gl_ctx.js_obs = obs_proto;
 
@@ -3532,7 +3534,7 @@ bool qjs_init(bow_t web) {
 	web->qjs->rt = JS_NewRuntime();
 	if (!web->qjs->rt) {
 		g_run_pipeline = false;
-		webview_debug("%s", "Failed to create QuickJS runtime.");
+		webview_debug("%s", "Failed to create "JS_NAME" runtime.");
 		web->qjs = NULL;
 		return false;
 	}
@@ -3547,7 +3549,7 @@ bool qjs_init(bow_t web) {
 		web->qjs->rt = NULL;
 		web->qjs = NULL;
 		g_run_pipeline = false;
-		webview_debug("%s", "Failed to create QuickJS context.");
+		webview_debug("%s", "Failed to create "JS_NAME" context.");
 		return false;
 	}
 

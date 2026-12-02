@@ -304,8 +304,6 @@ static void SubmitCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
 	HTMLInfo li = fs->li;
 
 	HandleSubmit(li, fs, ci, "open");
-
-	return;
 }
 
 /*
@@ -314,7 +312,17 @@ static void SubmitCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
  * Do something about this later.
  */
 static void ResetCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
-	return;
+}
+
+/*
+ * OnClickCallback
+ */
+static void OnClickCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
+	FormState *fs = (FormState *)cldata;
+	char *attr_code = MLFindAttribute(fs->p, "onclick");
+	if (attr_code && *attr_code) {
+		qjs_run_script(fs->li->cres, NULL, attr_code, false);
+	}
 }
 
 /*
@@ -337,8 +345,6 @@ static void SmeCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
 			}
 		} else if (!ci->multi) co->selected = false;
 	}
-
-	return;
 }
 
 /*
@@ -582,6 +588,8 @@ static void CreateCommand(FormState *fs, HTMLEnv env, MLElement p, InputType typ
 		XtAddCallback(w, XtNcallback, ResetCallback, (XtPointer)ci);
 	} else if (type == INPUT_BUTTON) {
 		env->closure = box;
+		if ((value = MLFindAttribute(p, "onclick")) != NULL)
+			XtAddCallback(w, XtNcallback, OnClickCallback, (XtPointer)fs);
 	}
 }
 
