@@ -193,13 +193,13 @@ static BowEngineMode bow_engine_detect_mode(const char *data, size_t len)
 }
 
 /* ============================================================================
- * DOM serialisation helpers
+ * DOM serialization helpers
  * ============================================================================ */
 
 /*
  * bow_engine_dom_to_html
  *
- * Serialises the entire post-JS DOM back to an HTML string that the legacy
+ * Serializes the entire post-JS DOM back to an HTML string that the legacy
  * ml.c layout pipeline can process.  Returns a malloc'd string; caller frees.
  * Returns NULL on failure.
  */
@@ -208,8 +208,8 @@ static char *bow_engine_dom_to_html(HtmlDom_t *dom)
 	if (!dom)
 		return NULL;
 
-	char *html = dom_serialize(dom, false /* compact */);
-	return html;  /* may be NULL if dom_serialize fails */
+	/* may be NULL if dom_serialize fails */
+	return dom_serialize(dom, false /* compact */);
 }
 
 /* ============================================================================
@@ -312,8 +312,8 @@ static void bow_engine_html5_pipeline(MLState hs, bow_t web,
 	/* 4. Serialise the (possibly mutated) DOM */
 	serialized = bow_engine_dom_to_html(dom);
 	if (!serialized || serialized[0] == '\0') {
-		/* Serialisation produced nothing – fall back to raw bytes */
-		fprintf(stderr, "bow_engine: DOM serialisation empty, falling back to legacy ml.c\n");
+		/* Serialization produced nothing – fall back to raw bytes */
+		fprintf(stderr, "bow_engine: DOM serialization empty, falling back to legacy ml.c\n");
 		free(serialized);
 		goto fallback;
 	}
@@ -327,9 +327,18 @@ static void bow_engine_html5_pipeline(MLState hs, bow_t web,
 			MLAddData(hs, serialized, slen);
 	}
 
-	/* 6. Layout boxes (including <canvas>) now exist; fire window.onload / DOMContentLoaded */
+	/* 6. Layout boxes now exist; fire window.onload / DOMContentLoaded */
 	if (is_end && web && qjs_is_running(web)) {
+		if (web->qjs)
+			web->qjs->in_initial_scripts = true;
 		qjs_fire_onload(web);
+		if (web->qjs)
+			web->qjs->in_initial_scripts = false;
+
+		/* If onload / DOMContentLoaded mutated the DOM, repaint once */
+		if (web->active_html) {
+			HTMLRepaintFromDOM((HTMLInfo)web->active_html);
+		}
 	}
 
 	/* Cleanup: keep dom alive if bound to web->qjs->dom_root for live JS */
@@ -437,7 +446,6 @@ void bow_engine_process(MLState hs, bow_t web, char *data, size_t len)
 	if (mode == ENGINE_MODE_HTML5) {
 		bow_engine_html5_pipeline(hs, web, data, len, true /* is_end */);
 	} else {
-		MLAddData(hs, data, len);
 		MLEndData(hs, data, len);
 	}
 }
