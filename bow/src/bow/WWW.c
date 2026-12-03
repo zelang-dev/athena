@@ -57,6 +57,8 @@ static char defaultTranslations[] =
  :<Key>KP_Up: scroll_up()\n\
  :<Key>Down: scroll_down()\n\
  :<Key>KP_Down: scroll_down()\n\
+ :<Btn4Down>: page_up()\n\
+ :<Btn5Down>: page_down()\n\
  :<Key>Left: scroll_left()\n\
  :<Key>KP_Left: scroll_left()\n\
  :<Key>Right: scroll_right()\n\
