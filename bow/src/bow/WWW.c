@@ -42,7 +42,7 @@ static char defaultTranslations[] =
  :<Key>BackSpace: page_up()\n\
  :<Key>Page_Up: page_up()\n\
  :<Key>KP_Page_Up: page_up()\n\
- :<Key>0x20: page_down()\n\
+ :<Key>space: page_down()\n\
  :<Key>Page_Down: page_down()\n\
  :<Key>KP_Page_Down: page_down()\n\
  :s<Key>Up: page_up()\n\

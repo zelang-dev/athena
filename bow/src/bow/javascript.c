@@ -739,6 +739,25 @@ static void dispatch_mouse_event(JSContext *ctx, HtmlDom_t *target, const char *
 				dump_js_exception(ctx, "Mouse Handler Exception", ret);
 			}
 			JS_FreeValue(ctx, ret);
+		} else {
+			const char *attr_code = dom_get_attr(target, prop_name);
+			if (attr_code && *attr_code) {
+				size_t code_len = strlen(attr_code);
+				char *wrapped = malloc(code_len + 64);
+				if (wrapped) {
+					snprintf(wrapped, code_len + 64, "(function(event){%s})", attr_code);
+					JSValue fn = JS_Eval(ctx, wrapped, strlen(wrapped), "<inline-mouse>", JS_EVAL_TYPE_GLOBAL);
+					free(wrapped);
+					if (JS_IsFunction(ctx, fn)) {
+						JSValue ret = JS_Call(ctx, fn, target_js, 1, &ev_obj);
+						if (JS_IsException(ret)) {
+							dump_js_exception(ctx, "Inline Mouse Handler Exception", ret);
+						}
+						JS_FreeValue(ctx, ret);
+					}
+					JS_FreeValue(ctx, fn);
+				}
+			}
 		}
 		JS_FreeValue(ctx, handler);
 	}
@@ -1503,6 +1522,32 @@ static JSValue js_dom_get_value(JSContext *ctx, JSValueConst this_val) {
 	if (!node || node->type != NODE_ELEMENT)
 		return JS_NewString(ctx, "");
 
+	if (node->tag_id == TAG_TEXTAREA) {
+		char *txt = dom_get_text_content(node);
+		JSValue res = JS_NewString(ctx, txt ? txt : "");
+		free(txt);
+		return res;
+	}
+
+	if (node->tag_id == TAG_SELECT) {
+		const char *val = dom_get_attr(node, "value");
+		if (val && *val)
+			return JS_NewString(ctx, val);
+		HtmlDom_t *opt = dom_query_selector(node, "option[selected]");
+		if (!opt)
+			opt = dom_query_selector(node, "option");
+		if (opt) {
+			const char *oval = dom_get_attr(opt, "value");
+			if (oval)
+				return JS_NewString(ctx, oval);
+			char *otxt = dom_get_text_content(opt);
+			JSValue res = JS_NewString(ctx, otxt ? otxt : "");
+			free(otxt);
+			return res;
+		}
+		return JS_NewString(ctx, "");
+	}
+
 	const char *val = dom_get_attr(node, "value");
 	return JS_NewString(ctx, val ? val : "");
 }
@@ -1514,8 +1559,13 @@ static JSValue js_dom_set_value(JSContext *ctx, JSValueConst this_val, JSValueCo
 
 	const char *str = JS_ToCString(ctx, val);
 	if (str) {
-		dom_set_attr(node, "value", str);
+		if (node->tag_id == TAG_TEXTAREA) {
+			dom_set_text_content(node, str);
+		} else {
+			dom_set_attr(node, "value", str);
+		}
 		JS_FreeCString(ctx, str);
+		notify_mutation("attributes", node);
 	}
 	return JS_UNDEFINED;
 }
@@ -1538,6 +1588,7 @@ static JSValue js_dom_set_href(JSContext *ctx, JSValueConst this_val, JSValueCon
 	if (str) {
 		dom_set_attr(node, "href", str);
 		JS_FreeCString(ctx, str);
+		notify_mutation("attributes", node);
 	}
 	return JS_UNDEFINED;
 }
@@ -1560,6 +1611,7 @@ static JSValue js_dom_set_src(JSContext *ctx, JSValueConst this_val, JSValueCons
 	if (str) {
 		dom_set_attr(node, "src", str);
 		JS_FreeCString(ctx, str);
+		notify_mutation("attributes", node);
 	}
 	return JS_UNDEFINED;
 }
@@ -2435,7 +2487,6 @@ void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, in
 	}
 }
 
-// fillRect JS binding
 static JSValue js_fillRect(JSContext *ctx, JSValueConst this_val,
 	int argc, JSValueConst *argv) {
 	(void)this_val;
@@ -2468,7 +2519,6 @@ static JSValue js_fillRect(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
-// clearRect JS binding
 static JSValue js_clearRect(JSContext *ctx, JSValueConst this_val,
 	int argc, JSValueConst *argv) {
 	JS_Canvas *cctx = gl_ctx.canvas;
@@ -2487,14 +2537,13 @@ static JSValue js_clearRect(JSContext *ctx, JSValueConst this_val,
 		JS_ToInt32(ctx, &y, argv[1]) ||
 		JS_ToInt32(ctx, &w, argv[2]) ||
 		JS_ToInt32(ctx, &h, argv[3])) {
-		return JS_ThrowTypeError(ctx, "fillRect expects 4 integers");
+		return JS_ThrowTypeError(ctx, "clearRect expects 4 integers");
 	}
 
 	HTMLCanvasClearRect(x, y, w, h);
 	return JS_UNDEFINED;
 }
 
-// strokeRect JS binding
 static JSValue js_strokeRect(JSContext *ctx, JSValueConst this_val,
 	int argc, JSValueConst *argv) {
 	(void)this_val;
@@ -3095,7 +3144,18 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"                },\n"
 		"                set: function(t, k, v) {\n"
 		"                  t[k] = String(v);\n"
-		"                  if (k === 'cssText' && selfEl.setAttribute) selfEl.setAttribute('style', String(v));\n"
+		"                  if (k === 'cssText' && selfEl.setAttribute) {\n"
+		"                    selfEl.setAttribute('style', String(v));\n"
+		"                  } else if (selfEl.setAttribute) {\n"
+		"                    var pairs = [];\n"
+		"                    for (var prop in t) {\n"
+		"                      if (prop !== 'cssText' && t[prop]) {\n"
+		"                        var cssProp = prop.replace(/[A-Z]/g, function(m) { return '-' + m.toLowerCase(); });\n"
+		"                        pairs.push(cssProp + ':' + t[prop]);\n"
+		"                      }\n"
+		"                    }\n"
+		"                    selfEl.setAttribute('style', pairs.join(';'));\n"
+		"                  }\n"
 		"                  return true;\n"
 		"                }\n"
 		"              });\n"

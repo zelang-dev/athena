@@ -58,45 +58,23 @@ static char *fallback_webview[] = {
 	"<Message>WM_PROTOCOLS: WMProtocols()\n",
 
 /*General resources */
-"webview*font: -*-helvetica-medium-r-normal-*-12-*-*-*-*-*-iso8859-*",
+"font: -*-helvetica-medium-r-normal-*-12-*-*-*-*-*-iso8859-*",
 
 /* Class-specific resources */
-"webview*MwCheck.background: white",
-	"webview*MwMenuBar.box_width: 1",
-	"webview*MwMenuButton.highlight_on_enter: True",
-	"webview*MwTooltip.Label.background: LightYellow",
-	"webview*MwTooltip.borderWidth:	1",
-	"webview*MwRichtext.background: white",
-	"webview*MwFrame.shadowWidth: 1",
-	"webview*MwFrame.shadowType: Raised",
-	"webview*MwFrame.allowResize: True",
+"MwCheck.background: white",
+	"MwMenuBar.box_width: 1",
+	"MwMenuButton.highlight_on_enter: True",
+	"MwTooltip.Label.background: LightYellow",
+	"MwTooltip.borderWidth:	1",
+	"MwRichtext.background: white",
+	"MwFrame.shadowWidth: 1",
+	"MwFrame.shadowType: Raised",
+	"MwFrame.allowResize: True",
 
 /* Resources for individual widgets */
-"webview*tooltip.translations:	#override	\\n\
+"tooltip.translations:	#override	\\n\
 	<Enter>: webview-highlight(1)	\\n\
 	<Leave>: webview-unhighlight(0)",
-
-"webview*html.MwTextField.translations:	#override	\\n\
-	<Key>Return: form_done()		\\n\
-	<Key>Escape: form_reset()		\\n\
-	:<Key>Tab: form_next()		\\n\
-	Ctrl<Key>n: form_next()		\\n\
-	Ctrl<Key>p: form_previous()		\\n\
-	<Btn1Down>: form_select()",
-
-"webview*html.Text.translations: #override	\\n\
-	:<Key>Tab: form_next()		\\n\
-	<Btn1Down>: form_select()",
-
-"webview*html.translations:	#override	\\n\
-	<Key>space: 	page_down()	\\n\
-	<Key>BackSpace: page_up()	\\n\
-	<Key>Page_Down: page_down()	\\n\
-	<Key>Page_Up: 	page_up()	\\n\
-	<Key>Down: 		scroll_down()	\\n\
-	<Key>Up: 		scroll_up()	\\n\
-	:<Key>Left:		scroll_left()	\\n\
-	:<Key>Right:	scroll_right()",
 	NULL
 };
 
