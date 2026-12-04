@@ -10,6 +10,7 @@
 
 typedef struct InputStateP InputState;
 typedef struct FormStateP FormState;
+typedef struct FieldsetStateP FieldsetState;
 typedef struct RadioStateP RadioState;
 typedef struct OptionStateP OptionState;
 
@@ -55,6 +56,17 @@ struct InputStateP {
 	GList       oplist;
 	BowTimeOut iot;
 	int         x, y, button;         /* coordinates if image clicked */
+};
+
+struct FieldsetStateP {
+	MLElement p;
+	HTMLBox   start_box;
+	HTMLBox   end_box;
+	HTMLBox   legend_start;
+	HTMLBox   legend_end;
+	HTMLEnv   first_legend_env;
+	bool      has_legend;
+	bool      disabled;
 };
 
 struct FormStateP {
@@ -111,6 +123,42 @@ static FormState *HTMLCreateFormState(HTMLInfo li, HTMLEnv env, MLElement p, cha
 }
 
 /*
+ * IsControlDisabled
+ * Checks whether the control itself has `disabled` or is a descendant of a
+ * `<fieldset disabled>` (excluding descendants of that fieldset's first `<legend>`).
+ */
+static bool IsControlDisabled(HTMLEnv env, MLElement p) {
+	HTMLEnv cur;
+	HTMLEnv legend_env = NULL;
+
+	if (p != NULL && MLFindAttribute(p, "disabled") != NULL)
+		return true;
+
+	for (cur = env; cur != NULL; cur = cur->penv) {
+		HTMLTagID tid = HTMLTagToID(cur->tag);
+		if (tid == TAG_LEGEND && legend_env == NULL) {
+			legend_env = cur;
+		} else if (tid == TAG_FIELDSET) {
+			FieldsetState *fss = (FieldsetState *)cur->closure;
+			if (fss != NULL && fss->disabled) {
+				/* HTML5 spec: controls inside the first <legend> of a disabled
+				 * <fieldset> are NOT disabled by that fieldset. */
+				if (legend_env != NULL && fss->first_legend_env == legend_env) {
+					legend_env = NULL;
+					continue;
+				}
+				return true;
+			}
+			legend_env = NULL;
+		}
+		if (tid == TAG_DOCUMENT)
+			break;
+	}
+
+	return false;
+}
+
+/*
  * ResolveFormState
  * Looks up an enclosing <form> environment (or <document> fallback for
  * standalone radio/form controls outside <form>) so inputs share state
@@ -141,6 +189,154 @@ static FormState *ResolveFormState(HTMLInfo li, HTMLEnv env, MLElement p) {
 	}
 
 	return NULL;
+}
+
+/*
+ * Fieldset & Legend Rendering
+ */
+static void RenderFieldsetStart(HTMLInfo li, HTMLBox box, Region r) {
+	(void)li;
+	(void)box;
+	(void)r;
+}
+
+static void RenderFieldsetEnd(HTMLInfo li, HTMLBox box, Region r) {
+	FieldsetState *fss = (FieldsetState *)box->closure;
+	int x1, y1, x2, y2;
+	int gap_x1 = -1, gap_x2 = -1;
+
+	(void)r;
+	if (fss == NULL || fss->start_box == NULL || fss->end_box == NULL)
+		return;
+	if (li == NULL || li->dpy == NULL || li->win == None || li->gc == NULL)
+		return;
+
+	x1 = li->lmargin;
+	x2 = (int)li->maxwidth - li->rmargin;
+	if (x2 <= x1 + 4)
+		return;
+
+	y1 = fss->start_box->y + (int)(fss->start_box->height / 2);
+	y2 = fss->end_box->y + (int)(fss->end_box->height / 2);
+	if (y2 <= y1 + 4)
+		return;
+
+	if (fss->has_legend && fss->legend_start != NULL && fss->legend_end != NULL) {
+		gap_x1 = fss->legend_start->x - 4;
+		gap_x2 = fss->legend_end->x + (int)fss->legend_end->width + 4;
+		if (gap_x1 < x1 + 6) gap_x1 = x1 + 6;
+		if (gap_x2 > x2 - 6) gap_x2 = x2 - 6;
+	}
+
+	XSetForeground(li->dpy, li->gc, li->fg);
+
+	/* Top border (split around first <legend> if present) */
+	if (gap_x1 > x1 && gap_x2 > gap_x1) {
+		XDrawLine(li->dpy, li->win, li->gc, x1, y1, gap_x1, y1);
+		XDrawLine(li->dpy, li->win, li->gc, gap_x2, y1, x2, y1);
+	} else {
+		XDrawLine(li->dpy, li->win, li->gc, x1, y1, x2, y1);
+	}
+
+	/* Left, right, and bottom borders */
+	XDrawLine(li->dpy, li->win, li->gc, x1, y1, x1, y2);
+	XDrawLine(li->dpy, li->win, li->gc, x2, y1, x2, y2);
+	XDrawLine(li->dpy, li->win, li->gc, x1, y2, x2, y2);
+}
+
+void HTMLFieldsetBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	FieldsetState *fss;
+	HTMLBox box;
+
+	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
+	HTMLAddLineBreak(li, env);
+
+	fss = (FieldsetState *)MPCGet(li->mp, sizeof(FieldsetState));
+	fss->p = p;
+	fss->disabled = (p != NULL && MLFindAttribute(p, "disabled") != NULL);
+	env->closure = fss;
+
+	box = HTMLCreateBox(li, env);
+	box->width = 8;
+	box->height = 10;
+	box->baseline = 10;
+	box->render = RenderFieldsetStart;
+	box->closure = fss;
+	fss->start_box = box;
+
+	HTMLEnvAddBox(li, env, box);
+}
+
+void HTMLFieldsetEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	FieldsetState *fss = (FieldsetState *)env->closure;
+	HTMLBox box;
+
+	(void)p;
+	HTMLAddLineBreak(li, env);
+
+	if (fss != NULL) {
+		box = HTMLCreateBox(li, env);
+		box->width = 2;
+		box->height = 8;
+		box->baseline = 8;
+		box->render = RenderFieldsetEnd;
+		box->closure = fss;
+		fss->end_box = box;
+
+		HTMLEnvAddBox(li, env, box);
+	}
+
+	HTMLAddLineBreak(li, env);
+}
+
+void HTMLLegendBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLEnv fsenv;
+	FieldsetState *fss = NULL;
+	HTMLBox marker;
+
+	(void)p;
+	fsenv = HTMLGetIDEnv(env, TAG_FIELDSET);
+	if (fsenv != NULL)
+		fss = (FieldsetState *)fsenv->closure;
+
+	/* Bold legend text slightly to distinguish group caption */
+	HTMLAddFontWeight(env->fi);
+
+	if (fss != NULL && !fss->has_legend) {
+		fss->has_legend = true;
+		fss->first_legend_env = env;
+
+		marker = HTMLCreateBox(li, env);
+		marker->width = 4;
+		marker->height = 2;
+		marker->render = RenderFieldsetStart;
+		fss->legend_start = marker;
+		HTMLEnvAddBox(li, env, marker);
+	} else {
+		HTMLAddLineBreak(li, env);
+	}
+}
+
+void HTMLLegendEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLEnv fsenv;
+	FieldsetState *fss = NULL;
+	HTMLBox marker;
+
+	(void)p;
+	fsenv = HTMLGetIDEnv(env, TAG_FIELDSET);
+	if (fsenv != NULL)
+		fss = (FieldsetState *)fsenv->closure;
+
+	if (fss != NULL && fss->first_legend_env == env) {
+		marker = HTMLCreateBox(li, env);
+		marker->width = 4;
+		marker->height = 2;
+		marker->render = RenderFieldsetStart;
+		fss->legend_end = marker;
+		HTMLEnvAddBox(li, env, marker);
+	}
+
+	HTMLAddLineBreak(li, env);
 }
 
 /*
@@ -321,7 +517,6 @@ static void HandleSubmit(HTMLInfo li, FormState *fs, InputState *ci, char *actio
 
 	return;
 }
-
 /*
  * SubmitCallback
  */
@@ -340,7 +535,6 @@ static void SubmitCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
  */
 static void ResetCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
 }
-
 /*
  * OnClickCallback
  */
@@ -442,7 +636,6 @@ static void DestroyInput(HTMLInfo li, HTMLBox box) {
  */
 static void CreateHidden(FormState *fs, HTMLEnv env, MLElement p) {
 	CreateInputState(fs, p, INPUT_HIDDEN);
-	return;
 }
 
 /*
@@ -456,6 +649,7 @@ static void CreateText(FormState *fs, HTMLEnv env, MLElement p, InputType type) 
 	HTMLBox box;
 	InputState *ci;
 	Boolean echo;
+	Boolean sensitive;
 	char *name;
 
 	if (type == INPUT_PASSWORD) {
@@ -465,9 +659,12 @@ static void CreateText(FormState *fs, HTMLEnv env, MLElement p, InputType type) 
 		name = "text";
 		echo = True;
 	}
+
+	sensitive = IsControlDisabled(env, p) ? False : True;
 	w = XtVaCreateManagedWidget(name,
 		textfieldWidgetClass, fs->li->widget,
 		XtNecho, echo,
+		XtNsensitive, sensitive,
 		XtNlength, 500,
 		XtNborderColor, ATHENA_COLOR,
 		XtNbackground, 0xffffff,
@@ -490,34 +687,40 @@ static void CreateText(FormState *fs, HTMLEnv env, MLElement p, InputType type) 
 			width = 200;
 	} else
 		width = 25;
-
 	if (font == NULL)
 		width = width * 8;
 	else
-		width = width * XTextWidth(font, "0", 1);ci = CreateInputState(fs, p, type);
+		width = width * XTextWidth(font, "0", 1);
+
+	ci = CreateInputState(fs, p, type);
 	box = CreateInputBox(fs->li, env, ci, width, height);
 	ci->w = w;
-	TextFieldAutoFocus(w);
+	if (sensitive)
+		TextFieldAutoFocus(w);
 }
-
 /*
  * CreateCheckbox
  */
 static void CreateCheckbox(FormState *fs, HTMLEnv env, MLElement p) {
 	Widget w;
 	Boolean state;
+	Boolean sensitive;
 	HTMLBox box;
 	InputState *ci;
+
 	if (MLFindAttribute(p, "checked") != NULL)
 		state = True;
 	else
-		state = False;
+		state = False;sensitive = IsControlDisabled(env, p) ? False : True;
 
 	w = XtVaCreateWidget("checkbox",
 		toggleWidgetClass, fs->li->widget,
 		XtNstate, state,
+		XtNsensitive, sensitive,
 		XtNlabel, " ",
-		NULL);ci = CreateInputState(fs, p, INPUT_CHECKBOX);
+		NULL);
+
+	ci = CreateInputState(fs, p, INPUT_CHECKBOX);
 	box = CreateInputBox(fs->li, env, ci, 15, 15);
 	ci->w = w;
 }
@@ -528,6 +731,7 @@ static void CreateCheckbox(FormState *fs, HTMLEnv env, MLElement p) {
 static void CreateRadio(FormState *fs, HTMLEnv env, MLElement p) {
 	Widget w;
 	Boolean state;
+	Boolean sensitive;
 	char *name;
 	InputState *ci, *peer;
 	HTMLBox box;
@@ -537,18 +741,22 @@ static void CreateRadio(FormState *fs, HTMLEnv env, MLElement p) {
 	else
 		state = False;
 
+	sensitive = IsControlDisabled(env, p) ? False : True;
 	if ((name = MLFindAttribute(p, "name")) == NULL)
 		name = "bozo";
 
-	for (peer = (InputState *)GListGetHead(fs->rslist); peer != NULL;
+	for (peer = (InputState *)GListGetHead(fs->rslist);
+		peer != NULL;
 		peer = (InputState *)GListGetNext(fs->rslist)) {
-		if (strlen(name) == strlen(peer->name) &&
-			strcasecmp(name, peer->name) == 0) break;
+		if (strlen(name) == strlen(peer->name)
+			&& strcasecmp(name, peer->name) == 0)
+			break;
 	}
 
 	w = XtVaCreateWidget("radio",
 		toggleWidgetClass, fs->li->widget,
 		XtNstate, state,
+		XtNsensitive, sensitive,
 		XtNlabel, " ",
 		NULL);
 
@@ -578,14 +786,18 @@ static void CreateCommand(FormState *fs, HTMLEnv env, MLElement p, InputType typ
 	InputState *ci;
 	char *name;
 	HTMLBox box;
+	Boolean sensitive;
 
 	argcnt = 0;
 	name = type == INPUT_BUTTON ? "button" : (type == INPUT_SUBMIT ? "submit" : "reset");
+	sensitive = IsControlDisabled(env, p) ? False : True;
+	XtSetArg(args[argcnt], XtNsensitive, sensitive); argcnt++;
 	if ((value = MLFindAttribute(p, "value")) != NULL) {
 		value = MPStrDup(fs->li->mp, value);
 		HTMLStringSpacify(value, strlen(value));
 		XtSetArg(args[argcnt], XtNlabel, value); argcnt++;
 	}
+
 	w = XtCreateWidget(name,
 		commandWidgetClass, fs->li->widget,
 		args, argcnt);
@@ -722,7 +934,10 @@ void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	Widget w;
 	HTMLBox box;
 	HTMLObject obj;
-	MLElement elem;fs = ResolveFormState(li, env, p);
+	MLElement elem;
+	Boolean sensitive;
+
+	fs = ResolveFormState(li, env, p);
 	if (!fs)
 		return;
 
@@ -731,13 +946,16 @@ void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 	obj = (HTMLObject)GListGetHead(env->slist);
 	elem = (obj != NULL) ? obj->o.p : p;
+	sensitive = IsControlDisabled(env, elem) ? False : True;
 	w = XtVaCreateWidget("textarea",
 		asciiTextWidgetClass, li->widget,
 		XtNeditType, XtEtextEdit,
 		XtNecho, True,
 		XtNdisplayCaret, True,
+		XtNsensitive, sensitive,
 		XtNstring, tatext,
 		NULL);
+
 	font = GetFont(w);
 	if (font == NULL) {
 		height = 20;
@@ -778,6 +996,7 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
 	GList oplist = fs->oplist;
 	HTMLObject obj;
 	MLElement elem;
+	Boolean sensitive;
 
 	fs->oplist = NULL;
 	if (oplist == NULL || GListEmpty(oplist)) return;
@@ -792,19 +1011,22 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
 		c = (OptionState *)GListGetHead(oplist);
 		c->selected = true;
 	}
+
+	obj = (HTMLObject)GListGetHead(env->slist);
+	elem = (obj != NULL) ? obj->o.p : fs->p;
+	sensitive = IsControlDisabled(env, elem) ? False : True;
 	w = XtVaCreateWidget("menubutton",
 		menuButtonWidgetClass, li->widget,
 		XtNmenuName, "simplemenu",
 		XtNlabel, c->text,
+		XtNsensitive, sensitive,
 		NULL);
 
 	smw = XtVaCreatePopupShell("simplemenu",
 		simpleMenuWidgetClass, w,
-		XtNwidth, 0,
-		XtNheight, 0,
-		NULL);
-
-	XtVaGetValues(w, XtNfont, &font, NULL);
+			XtNwidth, 0,
+			XtNheight, 0,
+			NULL);XtVaGetValues(w, XtNfont, &font, NULL);
 	width = 0;
 	for (c = (OptionState *)GListGetHead(oplist);
 		c != NULL;
@@ -819,12 +1041,8 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
 				width = twidth;
 		}
 	}
-
 	if (font == NULL && width == 0)
 		width = 80;
-
-	obj = (HTMLObject)GListGetHead(env->slist);
-	elem = (obj != NULL) ? obj->o.p : fs->p;
 	ci = CreateInputState(fs, elem, INPUT_SELECT);
 	box = CreateInputBox(fs->li, env, ci,
 		width + 10, (font != NULL) ? (font->ascent + font->descent + 4) : 20);
@@ -873,7 +1091,9 @@ void HTMLOptionEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 	n->value = MLFindAttribute(elem, "value");
 	if (MLFindAttribute(elem, "selected") != NULL)
-		n->selected = true;GListAddTail(formstate->oplist, n);
+		n->selected = true;
+
+	GListAddTail(formstate->oplist, n);
 }
 
 /*
@@ -898,8 +1118,7 @@ void HTMLSelectBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
  * HTMLSelectEnd
  */
 void HTMLSelectEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
-	FormState *fs;
-	fs = (FormState *)env->closure;
+	FormState *fs = (FormState *)env->closure;
 	if (!fs)
 		fs = ResolveFormState(li, env, p);
 	if (!fs)

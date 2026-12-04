@@ -410,6 +410,10 @@ char *HTMLFindMapURL(HTMLInfo, char *, int, int);
  */
 void HTMLFormBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLFormEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLFieldsetBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLFieldsetEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLLegendBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLLegendEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLInput(HTMLInfo, HTMLEnv, MLElement);
 void HTMLOptionEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLSelectBegin(HTMLInfo, HTMLEnv, MLElement);
