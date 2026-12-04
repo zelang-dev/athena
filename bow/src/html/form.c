@@ -1,23 +1,7 @@
 /*
  * form.c
  *
- * libhtml - HTML->X renderer
- *
- * Copyright (c) 1996-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ * libhtml5 - HTML->X renderer
  */
 
 #include <athena.h>
@@ -88,34 +72,76 @@ struct FormStateP {
  *
  */
 
-static InputState *CreateInputState _ArgProto((FormState *,
-	MLElement, InputType));
-static HTMLBox CreateInputBox _ArgProto((HTMLInfo, HTMLEnv, InputState *,
-	unsigned int, unsigned int));
+static InputState *CreateInputState(FormState *, MLElement, InputType);
+static HTMLBox CreateInputBox(HTMLInfo, HTMLEnv, InputState *, unsigned int, unsigned int);
 
-static void DestroyInput _ArgProto((HTMLInfo, HTMLBox));
-static void CreateHidden _ArgProto((FormState *, HTMLEnv, MLElement));
-static void CreateText _ArgProto((FormState *, HTMLEnv, MLElement, InputType));
-static void CreateCheckbox _ArgProto((FormState *, HTMLEnv, MLElement));
-static void CreateRadio _ArgProto((FormState *, HTMLEnv, MLElement));
-static void CreateImage _ArgProto((FormState *, HTMLEnv, MLElement));
-static void CreateCommand _ArgProto((FormState *, HTMLEnv,
-	MLElement, InputType));
+static void DestroyInput(HTMLInfo, HTMLBox);
+static void CreateHidden(FormState *, HTMLEnv, MLElement);
+static void CreateText(FormState *, HTMLEnv, MLElement, InputType);
+static void CreateCheckbox(FormState *, HTMLEnv, MLElement);
+static void CreateRadio(FormState *, HTMLEnv, MLElement);
+static void CreateImage(FormState *, HTMLEnv, MLElement);
+static void CreateCommand(FormState *, HTMLEnv, MLElement, InputType);
 
-static char *NameValueToURLEncoded _ArgProto((MemPool,
-	char **, char **, int));
+static char *NameValueToURLEncoded(MemPool, char **, char **, int);
 
-static void MakeSelectWidget _ArgProto((HTMLInfo, FormState *, HTMLEnv));
-static char *GetAsciiText _ArgProto((Widget));
-static XFontStruct *GetFont _ArgProto((Widget));
-static void SetupInput _ArgProto((HTMLInfo, HTMLBox));
+static void MakeSelectWidget(HTMLInfo, FormState *, HTMLEnv);
+static char *GetAsciiText(Widget);
+static XFontStruct *GetFont(Widget);
+static void SetupInput(HTMLInfo, HTMLBox);
 
-static bool FormImageSelectCallback _ArgProto((void *, int, int, char *));
-bool FormImageMotionCallback _ArgProto((void *, int, int));
+static bool FormImageSelectCallback(void *, int, int, char *);
+bool FormImageMotionCallback(void *, int, int);
 
-static void SubmitCallback _ArgProto((Widget, XtPointer, XtPointer));
-static void HandleSubmit _ArgProto((HTMLInfo, FormState *, InputState *,
-	char *));
+static void SubmitCallback(Widget, XtPointer, XtPointer);
+static void HandleSubmit(HTMLInfo, FormState *, InputState *, char *);
+
+static FormState *HTMLCreateFormState(HTMLInfo li, HTMLEnv env, MLElement p, char *type) {
+	FormState *fs = (FormState *)MPCGet(li->mp, sizeof(FormState));
+	fs->p = p;
+	fs->li = li;
+	fs->islist = GListCreateX(li->mp);
+	fs->rslist = GListCreateX(li->mp);
+	if (type)
+		fs->action = MLFindAttribute(p, type);
+
+	if (env != NULL)
+		env->closure = fs;
+	return fs;
+}
+
+/*
+ * ResolveFormState
+ * Looks up an enclosing <form> environment (or <document> fallback for
+ * standalone radio/form controls outside <form>) so inputs share state
+ * properly without crashing when placed outside a <form> tag.
+ */
+static FormState *ResolveFormState(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLEnv fenv;
+	FormState *fs;
+
+	/* First check if we are inside an explicit <form> */
+	fenv = HTMLGetIDEnv(env, TAG_FORM);
+	if (fenv != NULL) {
+		fs = (FormState *)fenv->closure;
+		if (!fs)
+			fs = HTMLCreateFormState(li, env, p, "action");
+		return fs;
+	}
+
+	/* Outside <form>: attach a shared fallback FormState to TAG_DOCUMENT
+	 * so standalone radio buttons with the same name can group together
+	 * and controls have a valid FormState lifecycle. */
+	fenv = HTMLGetIDEnv(env, TAG_DOCUMENT);
+	if (fenv != NULL) {
+		fs = (FormState *)fenv->closure;
+		if (!fs)
+			fs = HTMLCreateFormState(li, fenv, p, NULL);
+		return fs;
+	}
+
+	return NULL;
+}
 
 /*
  * Functions
@@ -182,7 +208,7 @@ static void HandleSubmit(HTMLInfo li, FormState *fs, InputState *ci, char *actio
 	OptionState *co;
 	BowRequest *wr;
 
-	if (fs->action == NULL) return;
+	if (fs == NULL || fs->action == NULL) return;
 
 	wr = RequestCreate(li->cres, fs->action, li->burl);
 
@@ -195,7 +221,7 @@ static void HandleSubmit(HTMLInfo li, FormState *fs, InputState *ci, char *actio
 	for (xi = (InputState *)GListGetHead(fs->islist); xi != NULL;
 		xi = (InputState *)GListGetNext(fs->islist)) {
 		count += 2;
-		if (xi->id == TAG_SELECT) {
+		if (xi->id == INPUT_SELECT) {
 			for (co = (OptionState *)GListGetHead(xi->oplist); co != NULL;
 				co = (OptionState *)GListGetNext(xi->oplist)) {
 				if (co->selected) count++;
@@ -295,6 +321,7 @@ static void HandleSubmit(HTMLInfo li, FormState *fs, InputState *ci, char *actio
 
 	return;
 }
+
 /*
  * SubmitCallback
  */
@@ -353,9 +380,6 @@ static void SmeCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
 static void SetupInput(HTMLInfo li, HTMLBox box) {
 	InputState *ci = (InputState *)box->closure;
 
-  /*
-	if (ci->img != NULL) HTMLSetInlinePosition(ci->img, box->x, box->y);
-  */
 	if (ci->w != NULL) {
 		XtConfigureWidget(ci->w, (Position)box->x, (Position)box->y,
 			(Dimension)(box->width - 10),
@@ -379,9 +403,7 @@ static HTMLBox CreateInputBox(HTMLInfo li, HTMLEnv env, InputState *ci,
 	box->height = height + 5;
 	box->baseline = height;
 	box->closure = ci;
-
 	HTMLEnvAddBox(li, env, box);
-
 	return(box);
 }
 
@@ -389,16 +411,11 @@ static HTMLBox CreateInputBox(HTMLInfo li, HTMLEnv env, InputState *ci,
  * CreateInputState
  */
 static InputState *CreateInputState(FormState *fs, MLElement p, InputType type) {
-	InputState *ci;
-
-	ci = (InputState *)MPCGet(fs->li->mp, sizeof(InputState));
+	InputState *ci;ci = (InputState *)MPCGet(fs->li->mp, sizeof(InputState));
 	ci->p = p;
 	ci->id = type;
 	ci->fs = fs;
-
-	GListAddTail(fs->islist, ci);
-
-	return(ci);
+	GListAddTail(fs->islist, ci);return(ci);
 }
 
 /*
@@ -406,16 +423,18 @@ static InputState *CreateInputState(FormState *fs, MLElement p, InputType type) 
  */
 static void DestroyInput(HTMLInfo li, HTMLBox box) {
 	InputState *ci = (InputState *)box->closure;
-
-	if (ci->id == INPUT_RADIO) GListRemoveItem(ci->fs->rslist, ci);
+	if (ci->id == INPUT_RADIO)
+		GListRemoveItem(ci->fs->rslist, ci);
 
 	GListRemoveItem(ci->fs->islist, ci);
+	if (ci->w != NULL)
+		XtDestroyWidget(ci->w);
 
-	if (ci->w != NULL) XtDestroyWidget(ci->w);
-	if (ci->img != NULL) HTMLInlineDestroy(ci->img);
-	if (ci->iot != NULL) TimeOutDestroy(ci->iot);
+	if (ci->img != NULL)
+		HTMLInlineDestroy(ci->img);
 
-	return;
+	if (ci->iot != NULL)
+		TimeOutDestroy(ci->iot);
 }
 
 /*
@@ -446,7 +465,6 @@ static void CreateText(FormState *fs, HTMLEnv env, MLElement p, InputType type) 
 		name = "text";
 		echo = True;
 	}
-
 	w = XtVaCreateManagedWidget(name,
 		textfieldWidgetClass, fs->li->widget,
 		XtNecho, echo,
@@ -463,21 +481,22 @@ static void CreateText(FormState *fs, HTMLEnv env, MLElement p, InputType type) 
 		TextFieldSetString(w, "");
 	}
 
-	if ((font = GetFont(w)) == NULL) height = 20;
-	else height = font->ascent + font->descent + 5;
-	/* Addition by LRD.  tweaked to john's weird style */
+	if ((font = GetFont(w)) == NULL)
+		height = 20;
+	else
+		height = font->ascent + font->descent + 5;
 	if ((width = MLAttributeToInt(p, "size")) > 0) {
-		if (width > 200) width = 200;
-	} else width = 25;
+		if (width > 200)
+			width = 200;
+	} else
+		width = 25;
 
-	if (font == NULL) width = width * 8;
-	else width = width * XTextWidth(font, "0", 1);
-	/* End: replaces "width = 100;" */
-
-	ci = CreateInputState(fs, p, type);
+	if (font == NULL)
+		width = width * 8;
+	else
+		width = width * XTextWidth(font, "0", 1);ci = CreateInputState(fs, p, type);
 	box = CreateInputBox(fs->li, env, ci, width, height);
 	ci->w = w;
-
 	TextFieldAutoFocus(w);
 }
 
@@ -489,17 +508,16 @@ static void CreateCheckbox(FormState *fs, HTMLEnv env, MLElement p) {
 	Boolean state;
 	HTMLBox box;
 	InputState *ci;
-
-	if (MLFindAttribute(p, "checked") != NULL) state = True;
-	else state = False;
+	if (MLFindAttribute(p, "checked") != NULL)
+		state = True;
+	else
+		state = False;
 
 	w = XtVaCreateWidget("checkbox",
 		toggleWidgetClass, fs->li->widget,
 		XtNstate, state,
 		XtNlabel, " ",
-		NULL);
-
-	ci = CreateInputState(fs, p, INPUT_CHECKBOX);
+		NULL);ci = CreateInputState(fs, p, INPUT_CHECKBOX);
 	box = CreateInputBox(fs->li, env, ci, 15, 15);
 	ci->w = w;
 }
@@ -514,10 +532,13 @@ static void CreateRadio(FormState *fs, HTMLEnv env, MLElement p) {
 	InputState *ci, *peer;
 	HTMLBox box;
 
-	if (MLFindAttribute(p, "checked") != NULL) state = True;
-	else state = False;
+	if (MLFindAttribute(p, "checked") != NULL)
+		state = True;
+	else
+		state = False;
 
-	if ((name = MLFindAttribute(p, "name")) == NULL) name = "bozo";
+	if ((name = MLFindAttribute(p, "name")) == NULL)
+		name = "bozo";
 
 	for (peer = (InputState *)GListGetHead(fs->rslist); peer != NULL;
 		peer = (InputState *)GListGetNext(fs->rslist)) {
@@ -538,8 +559,10 @@ static void CreateRadio(FormState *fs, HTMLEnv env, MLElement p) {
 
 	if (peer == NULL) {
 		GListAddHead(fs->rslist, ci);
-		XtVaSetValues(w, XtNstate, True, NULL);
-	} else XtVaSetValues(w, XtNradioGroup, peer->w, NULL);
+		if (state)
+			XtVaSetValues(w, XtNstate, True, NULL);
+	} else
+		XtVaSetValues(w, XtNradioGroup, peer->w, NULL);
 }
 
 /*
@@ -568,7 +591,6 @@ static void CreateCommand(FormState *fs, HTMLEnv env, MLElement p, InputType typ
 		args, argcnt);
 
 	XtVaGetValues(w, XtNlabel, &value, NULL);
-
 	XtVaGetValues(w, XtNfont, &font, NULL);
 	if (font == NULL) {
 		width = 50;
@@ -610,18 +632,8 @@ void HTMLFormEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
  * HandleFormBegin
  */
 void HTMLFormBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
-	FormState *fs;
-
 	HTMLAddLineBreak(li, env);
-
-	fs = (FormState *)MPCGet(li->mp, sizeof(FormState));
-	fs->p = p;
-	fs->li = li;
-	fs->islist = GListCreateX(li->mp);
-	fs->rslist = GListCreateX(li->mp);
-	fs->action = MLFindAttribute(p, "action");
-
-	env->closure = fs;
+	HTMLCreateFormState(li, env, p, "action");
 }
 
 /*
@@ -635,14 +647,9 @@ void HTMLButton(HTMLInfo li, HTMLEnv env, MLElement p) {
 	if ((fenv = HTMLGetIDEnv(env, TAG_BUTTON)) == NULL)
 		return;
 
-	fs = (FormState *)MPCGet(li->mp, sizeof(FormState));
-	fs->p = p;
-	fs->li = li;
-	fs->islist = GListCreateX(li->mp);
-	fs->rslist = GListCreateX(li->mp);
-	fs->action = MLFindAttribute(p, "action");
-	env->closure = fs;
-
+	fs = ResolveFormState(li, env, p);
+	if (!fs)
+		return;
 	type = MLFindAttribute(p, "type");
 	if (type == NULL || strcasecmp(type, "button") == 0) {
 		CreateCommand(fs, env, p, INPUT_BUTTON);
@@ -652,24 +659,20 @@ void HTMLButton(HTMLInfo li, HTMLEnv env, MLElement p) {
 		CreateCommand(fs, env, p, INPUT_SUBMIT);
 	}
 }
-
 /*
  * HTMLButtonEnd
  */
 void HTMLButtonEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLEnv fenv;
-	XFontStruct *font;
-
-	if ((fenv = HTMLGetIDEnv(env, TAG_BUTTON)) == NULL)
-		return;
-
-	char *btext = HTMLGetEnvText(li->mp, env);
-	if (btext) {
+	XFontStruct *font;if ((fenv = HTMLGetIDEnv(env, TAG_BUTTON)) == NULL)
+		return;char *btext = HTMLGetEnvText(li->mp, env);
+	if (btext && env->closure) {
 		HTMLBox box = (HTMLBox)env->closure;
 		InputState *ci = (InputState *)box->closure;
 		XtVaSetValues(ci->w, XtNlabel, btext, NULL);
 		XtVaGetValues(ci->w, XtNfont, &font, NULL);
-		box->width = XTextWidth(font, btext, strlen(btext)) + 20;
+		if (font != NULL)
+			box->width = XTextWidth(font, btext, strlen(btext)) + 20;
 	}
 }
 
@@ -678,11 +681,11 @@ void HTMLButtonEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
  */
 void HTMLInput(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *type;
-	HTMLEnv fenv;
 	FormState *fs;
 
-	if ((fenv = HTMLGetIDEnv(env, TAG_FORM)) == NULL) return;
-	fs = (FormState *)fenv->closure;
+	fs = ResolveFormState(li, env, p);
+	if (!fs)
+		return;
 
 	type = MLFindAttribute(p, "type");
 	if (type == NULL || strcasecmp(type, "text") == 0) {
@@ -697,6 +700,12 @@ void HTMLInput(HTMLInfo li, HTMLEnv env, MLElement p) {
 		CreateCommand(fs, env, p, INPUT_RESET);
 	} else if (strcasecmp(type, "submit") == 0) {
 		CreateCommand(fs, env, p, INPUT_SUBMIT);
+	} else if (strcasecmp(type, "button") == 0) {
+		CreateCommand(fs, env, p, INPUT_BUTTON);
+	} else {
+		/* HTML5 fallback (e.g., color, range, email, number, search, url, date)
+		* render as standard text input when specialized Athena widgets are absent */
+		CreateText(fs, env, p, INPUT_TEXT);
 	}
 }
 
@@ -704,7 +713,6 @@ void HTMLInput(HTMLInfo li, HTMLEnv env, MLElement p) {
  * HTMLTextareaEnd
  */
 void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
-	HTMLEnv fenv;
 	FormState *fs;
 	char *tatext;
 	InputState *ci;
@@ -714,14 +722,15 @@ void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	Widget w;
 	HTMLBox box;
 	HTMLObject obj;
+	MLElement elem;fs = ResolveFormState(li, env, p);
+	if (!fs)
+		return;
 
-	if ((fenv = HTMLGetIDEnv(env, TAG_FORM)) == NULL) return;
-	fs = (FormState *)fenv->closure;
-
-	if ((tatext = HTMLGetEnvText(li->mp, env)) == NULL) tatext = NULL;
+	if ((tatext = HTMLGetEnvText(li->mp, env)) == NULL)
+		tatext = "";
 
 	obj = (HTMLObject)GListGetHead(env->slist);
-
+	elem = (obj != NULL) ? obj->o.p : p;
 	w = XtVaCreateWidget("textarea",
 		asciiTextWidgetClass, li->widget,
 		XtNeditType, XtEtextEdit,
@@ -730,18 +739,22 @@ void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 		XtNstring, tatext,
 		NULL);
 	font = GetFont(w);
+	if (font == NULL) {
+		height = 20;
+		width = 8;
+	} else {
+		height = font->ascent + font->descent + 2;
+		width = XTextWidth(font, "X", 1);
+	}
 
-	if (font == NULL) height = 20;
-	else height = font->ascent + font->descent + 2;
-	width = XTextWidth(font, "X", 1);
+	if ((rows = MLAttributeToInt(elem, "rows")) <= 0)
+		rows = 5;
 
-	if ((rows = MLAttributeToInt(obj->o.p, "rows")) <= 0) rows = 5;
 	height *= rows;
+	if ((cols = MLAttributeToInt(elem, "cols")) <= 0)
+		cols = 20;
 
-	if ((cols = MLAttributeToInt(obj->o.p, "cols")) <= 0) cols = 20;
-	width *= cols;
-
-	ci = CreateInputState(fs, obj->o.p, INPUT_TEXTAREA);
+	width *= cols;ci = CreateInputState(fs, elem, INPUT_TEXTAREA);
 	box = CreateInputBox(fs->li, env, ci, width, height);
 	ci->w = w;
 }
@@ -764,14 +777,16 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
 	OptionState *c;
 	GList oplist = fs->oplist;
 	HTMLObject obj;
+	MLElement elem;
 
 	fs->oplist = NULL;
+	if (oplist == NULL || GListEmpty(oplist)) return;
 
-	if (GListEmpty(oplist)) return;
-
-	for (c = (OptionState *)GListGetHead(oplist); c != NULL;
+	for (c = (OptionState *)GListGetHead(oplist);
+		c != NULL;
 		c = (OptionState *)GListGetNext(oplist)) {
-		if (c->selected) break;
+		if (c->selected)
+			break;
 	}
 	if (c == NULL) {
 		c = (OptionState *)GListGetHead(oplist);
@@ -791,24 +806,33 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
 
 	XtVaGetValues(w, XtNfont, &font, NULL);
 	width = 0;
-	for (c = (OptionState *)GListGetHead(oplist); c != NULL;
+	for (c = (OptionState *)GListGetHead(oplist);
+		c != NULL;
 		c = (OptionState *)GListGetNext(oplist)) {
 		c->sme = XtVaCreateManagedWidget(c->text,
 			smeBSBObjectClass, smw,
 			NULL);
 
-		twidth = XTextWidth(font, c->text, strlen(c->text));
-		if (width < twidth) width = twidth;
+		if (font != NULL) {
+			twidth = XTextWidth(font, c->text, strlen(c->text));
+			if (width < twidth)
+				width = twidth;
+		}
 	}
 
+	if (font == NULL && width == 0)
+		width = 80;
+
 	obj = (HTMLObject)GListGetHead(env->slist);
-	ci = CreateInputState(fs, obj->o.p, INPUT_SELECT);
+	elem = (obj != NULL) ? obj->o.p : fs->p;
+	ci = CreateInputState(fs, elem, INPUT_SELECT);
 	box = CreateInputBox(fs->li, env, ci,
-		width + 10, font->ascent + font->descent + 4);
+		width + 10, (font != NULL) ? (font->ascent + font->descent + 4) : 20);
 	ci->w = w;
 	ci->oplist = oplist;
 
-	if (MLFindAttribute(obj->o.p, "multiple") != NULL) ci->multi = true;
+	if (MLFindAttribute(elem, "multiple") != NULL)
+		ci->multi = true;
 
 	for (c = (OptionState *)GListGetHead(oplist); c != NULL;
 		c = (OptionState *)GListGetNext(oplist)) {
@@ -820,36 +844,53 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
  * HTMLOptionEnd
  */
 void HTMLOptionEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
-	HTMLEnv fenv;
+	HTMLEnv senv;
 	FormState *formstate;
 	OptionState *n;
 	HTMLObject obj;
+	MLElement elem;
 
-	if ((fenv = HTMLGetIDEnv(env, TAG_FORM)) == NULL) return;
-	formstate = (FormState *)fenv->closure;
+	/* Look up the enclosing  tag first, as  belongs to  */
+	senv = HTMLGetIDEnv(env, TAG_SELECT);
+	if (senv != NULL) {
+		formstate = (FormState *)senv->closure;
+	} else {
+		formstate = ResolveFormState(li, env, p);
+	}
+
+	if (!formstate)
+		return;
+
+	/* Ensure oplist is always initialized before appending */
+	if (formstate->oplist == NULL)
+		formstate->oplist = GListCreateX(li->mp);
 
 	obj = (HTMLObject)GListGetHead(env->slist);
-
+	elem = (obj != NULL) ? obj->o.p : p;
 	n = (OptionState *)MPCGet(li->mp, sizeof(OptionState));
-	if ((n->text = HTMLGetEnvText(li->mp, env)) == NULL) n->text = "";
-	n->value = MLFindAttribute(obj->o.p, "value");
-	if (MLFindAttribute(obj->o.p, "selected") != NULL) n->selected = true;
-	GListAddTail(formstate->oplist, n);
+	if ((n->text = HTMLGetEnvText(li->mp, env)) == NULL)
+		n->text = "";
 
-	return;
+	n->value = MLFindAttribute(elem, "value");
+	if (MLFindAttribute(elem, "selected") != NULL)
+		n->selected = true;GListAddTail(formstate->oplist, n);
 }
 
 /*
  * HTMLSelectBegin
  */
 void HTMLSelectBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
-	HTMLEnv fenv;
 	FormState *fs;
+	fs = ResolveFormState(li, env, p);
+	if (!fs)
+		return;
 
-	if ((fenv = HTMLGetIDEnv(env, TAG_FORM)) == NULL) return;
-	fs = (FormState *)fenv->closure;
-	if (fs->oplist == NULL) fs->oplist = GListCreateX(li->mp);
+	if (fs->oplist == NULL)
+		fs->oplist = GListCreateX(li->mp);
 
+	/* Store FormState directly on the  environment so child
+	 * elements and HTMLSelectEnd always share the exact same oplist */
+	env->closure = fs;
 	return;
 }
 
@@ -857,11 +898,12 @@ void HTMLSelectBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
  * HTMLSelectEnd
  */
 void HTMLSelectEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
-	HTMLEnv fenv;
 	FormState *fs;
-
-	if ((fenv = HTMLGetIDEnv(env, TAG_FORM)) == NULL) return;
-	fs = (FormState *)fenv->closure;
+	fs = (FormState *)env->closure;
+	if (!fs)
+		fs = ResolveFormState(li, env, p);
+	if (!fs)
+		return;
 	MakeSelectWidget(li, fs, env);
 }
 
@@ -880,15 +922,14 @@ static bool FormImageSelectCallback(void *closure, int x, int y, char *action) {
 	ci->x = x;
 	ci->y = y;
 	HandleSubmit(ci->fs->li, ci->fs, ci, action);
-
 	return(true);
 }
-
 bool FormImageMotionCallback(void *closure, int x, int y) {
 	InputState *ci = (InputState *)closure;
 	HTMLInfo li = ci->fs->li;
 
-	if (ci->fs->action != NULL) HTMLPrintURL(li, ci->fs->action);
+	if (ci->fs->action != NULL)
+		HTMLPrintURL(li, ci->fs->action);
 
 	return(true);
 }
@@ -904,16 +945,12 @@ void CreateImage(FormState *fs, HTMLEnv env, MLElement p) {
 
 	if ((url = MLFindAttribute(p, "src")) == NULL) return;
 
+	ci = CreateInputState(fs, p, INPUT_IMAGE);
 	memset(&ii, 0, sizeof(ii));
 	ii.p = p;
 	ii.closure = ci;
-
 	memset(&orh, 0, sizeof(orh));
 	orh.select = FormImageSelectCallback;
 	orh.motion = FormImageMotionCallback;
-
-	ci = CreateInputState(fs, p, INPUT_IMAGE);
 	ci->img = HTMLCreateInline(fs->li, env, url, &ii, &orh, ci);
-
-	return;
 }

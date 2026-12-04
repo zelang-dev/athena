@@ -466,8 +466,8 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 			cenv->tag->id == TAG_SVG || cenv->tag->id == TAG_MATH ||
 			cenv->tag->id == TAG_DATALIST ||
 			(first_elem != NULL && cenv->tag->id != TAG_HEAD &&
-			 cenv->tag->id != TAG_SCRIPT && cenv->tag->id != TAG_STYLE &&
-			 HTMLIsHiddenElement(li, first_elem))) {
+				cenv->tag->id != TAG_SCRIPT && cenv->tag->id != TAG_STYLE &&
+				HTMLIsHiddenElement(li, first_elem))) {
 			cenv->hidden = true;
 		}
 
@@ -616,10 +616,10 @@ HTMLEnv HTMLGetIDEnv(HTMLEnv env, HTMLTagID tid) {
 	HTMLEnv penv;
 	HTMLTagID ptid;
 
-	penv = env;
-	while ((ptid = HTMLTagToID(penv->tag)) != TAG_DOCUMENT) {
+	for (penv = env; penv != NULL; penv = penv->penv) {
+		ptid = HTMLTagToID(penv->tag);
 		if (ptid == tid) return(penv);
-		penv = penv->penv;
+		if (ptid == TAG_DOCUMENT) break;
 	}
 
 	return(NULL);
