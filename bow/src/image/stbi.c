@@ -20,20 +20,18 @@ static Image *stbGetImage(void *pointer) {
 static void stbDestroy(void *pointer) {
 	stbState *stb = (stbState *)pointer;
 	if (stb != NULL) {
-		if (stb->image->data) {
-			if (stb->type == IMAGE_WEBP)
-				WebPFree(stb->image->data);
-			else
-				free(stb->image->data);
-		}
-
-		stb->image->data = NULL;
-		if (stb->image)
+		if (stb->image != NULL) {
+			if (stb->image->data) {
+				if (stb->type == IMAGE_WEBP)
+					WebPFree(stb->image->data);
+				else
+					free(stb->image->data);
+			}
+			stb->image->data = NULL;
 			free(stb->image);
-
-		stb->image = NULL;
+			stb->image = NULL;
+		}
 		free(stb);
-		stb = NULL;
 	}
 }
 
@@ -59,7 +57,10 @@ static int lf_read_image(stbState *stb, byte *data, int len) {
 
 	switch (stb->type) {
 		case IMAGE_SVG:
-			image_data = memory_nsvg(data, len, &x, &y);
+			char *buf = calloc(1, len + 1);
+			memcpy(buf, data, len);
+			image_data = memory_nsvg(buf, len, &x, &y);
+			free(buf);
 			break;
 		case IMAGE_AVIF:
 			image_data = memory_avif(data, len, &x, &y);
@@ -112,6 +113,10 @@ static int lf_read_image(stbState *stb, byte *data, int len) {
 static int stbAddData(void *pointer, byte *data, int len, bool data_ended) {
 	stbState *stb = (stbState *)pointer;
 	int rval;
+
+	if (!data_ended)
+		return 1;
+
 	for (;;) {
 		switch (stb->state) {
 			case STB_READ_IMAGE:

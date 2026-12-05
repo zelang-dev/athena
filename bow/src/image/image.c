@@ -1,22 +1,5 @@
 /*
  * image.c
- *
- * Copyright (c) 1995 Erik Corry ehcorry@inet.uni-c.dk
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
- *
  */
 
 #include <stdio.h>
@@ -36,11 +19,11 @@
 
 #define TCOUNT 4
 
-typedef void(*lt_expansion_fn) _ArgProto((byte *, byte *,
+typedef void(*lt_expansion_fn)(byte *, byte *,
 	int, Intensity *, Intensity *,
 	Intensity *, int,
 	Intensity, Intensity,
-	Intensity));
+	Intensity);
 
 static struct content_map {
 	char *name;
@@ -64,6 +47,7 @@ static struct content_map {
   {"image/png", IMAGE_PNG},
   {"image/x-svg", IMAGE_SVG},
   {"image/svg", IMAGE_SVG},
+  {"image/svg+xml", IMAGE_SVG},
   {"image/x-tif", IMAGE_TIFF},
   {"image/tiff", IMAGE_TIFF},
   {"image/x-xbitmap", IMAGE_XBM},
@@ -141,23 +125,23 @@ typedef struct imageclass {
 	int         special_max;
 } ImageClass;
 
-void SetSize _ArgProto((ImageState *));
-static void ImageToXImage _ArgProto((void *, int, int));
-static Image *lf_get_image _ArgProto((ImageState *));
-static void lf_set_up_bitmap _ArgProto((ImageState *));
-static void lf_set_up_expansion _ArgProto((ImageState *));
-static byte *lf_get_8_bit_map _ArgProto((MemPool, Intensity *));
-static bool lf_null_gray_map _ArgProto((byte **));
-static void lf_set_up_dither _ArgProto((ImageState *));
-static void lf_get_new_specials _ArgProto((ImageState *, ImageClass *,
-	Image *, byte *));
-static void ImageClassInit _ArgProto((ImageClass *, Display *));
-static void ImageAdd _ArgProto((void *));
-static void ImageEnd _ArgProto((void *));
-static void ImageDestroy _ArgProto((void *));
-void *ImageInit _ArgProto((BowRender, void *, void *));
-static bool ImageExpose _ArgProto((void *, int, int,
-	unsigned int, unsigned int));
+void SetSize(ImageState *);
+static void ImageToXImage(void *, int, int);
+static Image *lf_get_image(ImageState *);
+static void lf_set_up_bitmap(ImageState *);
+static void lf_set_up_expansion(ImageState *);
+static byte *lf_get_8_bit_map(MemPool, Intensity *);
+static bool lf_null_gray_map(byte **);
+static void lf_set_up_dither(ImageState *);
+static void lf_get_new_specials(ImageState *, ImageClass *,
+	Image *, byte *);
+static void ImageClassInit(ImageClass *, Display *);
+static void ImageAdd(void *);
+static void ImageEnd(void *);
+static void ImageDestroy(void *);
+void *ImageInit(BowRender, void *, void *);
+static bool ImageExpose(void *, int, int,
+	unsigned int, unsigned int);
 
 static byte *lf_get_8_bit_map(MemPool mp, Intensity *old_table) {
 	byte *answer = (byte *)MPCGet(mp, sizeof(byte) * 256);
@@ -741,12 +725,16 @@ static inline void blend_onwhite(unsigned char *dst, unsigned char *src) {
 	dst[2] = (b * a + 255 * (255 - a)) / 255;
 }
 
-static void draw_image(ImageState *on, Drawable d, GC gc, int x, int y, unsigned char *_image, int width, int height) {
+static void draw_image(ImageState *on, Drawable d, GC gc, int x, int y,
+	unsigned char *_image, int width, int height) {
 	int i, j, depth = on->depth;
 	int bitmap_pad = XBitmapPad(on->dpy);
 	int format = depth == 1 ? XYBitmap : ZPixmap;
 	int offset = 0;
 	int bytes_per_line = 0;
+
+	if (width <= 0 || height <= 0 || !_image)
+		return;
 
 	on->xi = XCreateImage(on->dpy, on->v, on->depth, format, offset, NULL,
 		width, height, bitmap_pad, bytes_per_line);
@@ -759,8 +747,15 @@ static void draw_image(ImageState *on, Drawable d, GC gc, int x, int y, unsigned
 	if (!on->xi->data) {
 		fprintf(stderr, "Memory allocation failed.\n");
 		XDestroyImage(on->xi);
+		on->xi = NULL;
 		return;
 	}
+
+#ifdef BOW_LITTLE_ENDIAN
+	on->xi->byte_order = on->xi->bitmap_bit_order = LSBFirst;
+#else
+	on->xi->byte_order = on->xi->bitmap_bit_order = MSBFirst;
+#endif
 
 	// Fill XImage pixels
 	for (i = 0; i < height; i++) {
@@ -772,15 +767,7 @@ static void draw_image(ImageState *on, Drawable d, GC gc, int x, int y, unsigned
 		}
 	}
 
-	if (depth != 1)
-		XAddPixel(on->xi, on->bgcolor.pixel);
-
-#ifdef BOW_LITTLE_ENDIAN
-	on->xi->byte_order = on->xi->bitmap_bit_order = LSBFirst;
-#else
-	on->xi->byte_order = on->xi->bitmap_bit_order = MSBFirst;
-#endif
-
+	SetSize(on);
 	if (on->xi->depth == 1) {
 		XSetForeground(on->dpy, gc, on->fg);
 		XSetBackground(on->dpy, gc, on->bg);
@@ -793,9 +780,12 @@ static void MemoryToXImage(void *pointer, int x, int y) {
 	ImageState *is = (ImageState *)pointer;
 	ImageClass *ic = is->ic;
 	Image *image = lf_get_image(is);
+	if (!image)
+		return;
 	is->bypassing = true;
 	draw_image(is, is->win, ic->gc, x, y, image->data, image->width, image->height);
-	is->last_line = image->height;
+	if (is->xi)
+		is->last_line = image->height;
 	XSync(is->dpy, 0);
 }
 
@@ -941,11 +931,7 @@ static void ImageToXImage(void *pointer, int fline, int lline) {
 /*
  * ImageClassInit
  */
-static void
-ImageClassInit(ic, dpy)
-ImageClass *ic;
-Display *dpy;
-{
+static void ImageClassInit(ImageClass *ic, Display *dpy) {
 /*  XGCValues xgcv; */
 
 	ic->icount = 0;
@@ -964,10 +950,7 @@ Display *dpy;
 /*
  * ImageDestroy
  */
-static void
-ImageDestroy(closure)
-void *closure;
-{
+static void ImageDestroy(void *closure) {
 	ImageState *is = (ImageState *)closure;
 	int i;
 
@@ -996,8 +979,6 @@ void *closure;
 	}
 
 	MPDestroy(is->mp);
-
-	return;
 }
 
 /*
@@ -1022,8 +1003,14 @@ void *ImageInit(BowRender wn, void *class_closure, void *state) {
 	wd = RenderToGUI(wn);
 
 	content = SinkGetInfo(wp, "content-type");
-	for (i = 0; content_map[i].name != NULL; i++) {
-		if (strcasecmp(content_map[i].name, content) == 0) break;
+	if (!content) return(NULL);
+	{
+		size_t clen = strcspn(content, "; \t\r\n");
+		for (i = 0; content_map[i].name != NULL; i++) {
+			if (strlen(content_map[i].name) == clen &&
+				strncasecmp(content_map[i].name, content, clen) == 0)
+				break;
+		}
 	}
 	if (content_map[i].name == NULL) return(NULL);
 	format = content_map[i].id;
