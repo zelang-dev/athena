@@ -341,6 +341,202 @@ void HTMLSpanEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 		HTMLAddLineBreak(li, env);
 }
 
+/*
+ * <details> and <summary> Interactive Disclosure Support
+ */
+#define MAX_DETAILS_TRACKED 64
+
+typedef struct {
+	int       index;
+	bool      is_open;
+	bool      has_summary;
+	HTMLEnv   first_summary_env;
+} HTMLDetailsState;
+
+typedef struct {
+	HTMLInfo li;
+	int      details_index;
+	bool     is_open;
+} HTMLSummaryMarker;
+
+/* Per-HTMLInfo toggle bitmask across HTMLRepaintFromDOM cycles */
+static HTMLInfo     g_details_owner = NULL;
+static int          g_details_counter = 0;
+static unsigned int g_details_toggled_mask = 0;
+
+static void RenderSummaryTriangle(HTMLInfo li, HTMLBox box, Region r) {
+	HTMLSummaryMarker *sm = (HTMLSummaryMarker *)box->closure;
+	XPoint pts[3];
+	int cx, cy, sz;
+
+	(void)r;
+	if (sm == NULL || li == NULL || li->dpy == NULL || li->win == None || li->gc == NULL)
+		return;
+
+	cx = box->x + (int)(box->width / 2);
+	cy = box->y + (int)(box->height / 2);
+	sz = 4;
+
+	if (sm->is_open) {
+		/* Downward-pointing triangle (▼) */
+		pts[0].x = (short)(cx - sz); pts[0].y = (short)(cy - sz / 2);
+		pts[1].x = (short)(cx + sz); pts[1].y = (short)(cy - sz / 2);
+		pts[2].x = (short)cx;          pts[2].y = (short)(cy + sz);
+	} else {
+		/* Right-pointing triangle (▶) */
+		pts[0].x = (short)(cx - sz / 2); pts[0].y = (short)(cy - sz);
+		pts[1].x = (short)(cx + sz);     pts[1].y = (short)cy;
+		pts[2].x = (short)(cx - sz / 2); pts[2].y = (short)(cy + sz);
+	}
+
+	XSetForeground(li->dpy, li->gc, li->fg);
+	XFillPolygon(li->dpy, li->win, li->gc, pts, 3, Convex, CoordModeOrigin);
+}
+
+bool HTMLDetailsIsClosedEnv(HTMLEnv env) {
+	HTMLEnv cur;
+	HTMLEnv summary_env = NULL;
+
+	for (cur = env; cur != NULL; cur = cur->penv) {
+		HTMLTagID tid = HTMLTagToID(cur->tag);
+		if (tid == TAG_SUMMARY && summary_env == NULL) {
+			summary_env = cur;
+		} else if (tid == TAG_DETAILS) {
+			HTMLDetailsState *ds = (HTMLDetailsState *)cur->closure;
+			if (ds != NULL && !ds->is_open) {
+				/* Keep the first <summary> visible even when <details> is closed */
+				if (summary_env != NULL &&
+					(!ds->has_summary || ds->first_summary_env == summary_env)) {
+					summary_env = NULL;
+					continue;
+				}
+				return true;
+			}
+			summary_env = NULL;
+		}
+		if (tid == TAG_DOCUMENT)
+			break;
+	}
+
+	return false;
+}
+
+void HTMLDetailsToggle(HTMLInfo li, int details_index) {
+	if (li == NULL || details_index < 0 || details_index >= MAX_DETAILS_TRACKED)
+		return;
+
+	if (g_details_owner != li) {
+		g_details_owner = li;
+		g_details_toggled_mask = 0;
+	}
+
+	g_details_toggled_mask ^= (1U << (unsigned int)details_index);
+
+	if (!li->is_repainting) {
+		if (li->dpy != NULL && li->win != None) {
+			XClearWindow(li->dpy, li->win);
+		}
+		HTMLRepaintFromDOM(li);
+	}
+}
+
+void HTMLDetailsBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLDetailsState *ds;
+	bool attr_open;
+	int idx;
+
+	if (g_details_owner != li) {
+		g_details_owner = li;
+		g_details_toggled_mask = 0;
+		g_details_counter = 0;
+	}
+
+	if (env->penv != NULL && HTMLTagToID(env->penv->tag) == TAG_DOCUMENT) {
+		/* Reset counter at the start of a fresh pass if needed */
+	}
+
+	idx = g_details_counter++;
+	attr_open = (p != NULL && MLFindAttribute(p, "open") != NULL);
+	if (idx >= 0 && idx < MAX_DETAILS_TRACKED &&
+		(g_details_toggled_mask & (1U << (unsigned int)idx)) != 0) {
+		attr_open = !attr_open;
+	}
+
+	ds = (HTMLDetailsState *)MPCGet(li->mp, sizeof(HTMLDetailsState));
+	ds->index = idx;
+	ds->is_open = attr_open;
+	env->closure = ds;
+
+	HTMLAddLineBreak(li, env);
+}
+
+void HTMLDetailsEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	(void)p;
+	if (env != NULL && env->penv != NULL &&
+		HTMLTagToID(env->penv->tag) == TAG_DOCUMENT) {
+		g_details_counter = 0;
+	}
+	HTMLAddLineBreak(li, env);
+}
+
+void HTMLDetailsData(HTMLInfo li, HTMLEnv env, MLElement p) {
+	if (HTMLDetailsIsClosedEnv(env))
+		return;
+	HTMLFillData(li, env, p);
+}
+
+void HTMLSummaryBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLEnv denv;
+	HTMLDetailsState *ds = NULL;
+	HTMLSummaryMarker *sm;
+	HTMLBox box;
+	XFontStruct *font;
+	unsigned int h = 14;
+	char *toggle_href;
+
+	(void)p;
+	denv = HTMLGetIDEnv(env, TAG_DETAILS);
+	if (denv != NULL)
+		ds = (HTMLDetailsState *)denv->closure;
+
+	if (ds != NULL && !ds->has_summary) {
+		ds->has_summary = true;
+		ds->first_summary_env = env;
+	}
+
+	HTMLAddLineBreak(li, env);
+	HTMLAddFontWeight(env->fi);
+
+	font = HTMLGetFont(li, env);
+	if (font != NULL)
+		h = (unsigned int)(font->ascent + font->descent);
+
+	sm = (HTMLSummaryMarker *)MPCGet(li->mp, sizeof(HTMLSummaryMarker));
+	sm->li = li;
+	sm->details_index = (ds != NULL) ? ds->index : 0;
+	sm->is_open = (ds != NULL) ? ds->is_open : false;
+
+	box = HTMLCreateBox(li, env);
+	box->width = 16;
+	box->height = h;
+	box->baseline = (font != NULL) ? font->ascent : (int)h;
+	box->render = RenderSummaryTriangle;
+	box->closure = sm;
+	HTMLEnvAddBox(li, env, box);
+
+	/* Make both the disclosure triangle and summary text clickable via anchor routing */
+	toggle_href = (char *)MPGet(li->mp, 48);
+	snprintf(toggle_href, 48, "<a href=\"details-toggle:%d\">", sm->details_index);
+	env->anchor = MLCreateTag(li->hs, toggle_href, strlen(toggle_href));
+	HTMLAddAnchor(li, box, NULL, env->anchor);
+}
+
+void HTMLSummaryEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	(void)p;
+	env->anchor = NULL;
+	HTMLAddLineBreak(li, env);
+}
+
 void HTMLNoop(HTMLInfo li, HTMLEnv env, MLElement p) {
 	(void)li;
 	(void)env;

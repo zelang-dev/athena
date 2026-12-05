@@ -471,6 +471,10 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 			cenv->hidden = true;
 		}
 
+		if (HTMLDetailsIsClosedEnv(cenv)) {
+			cenv->hidden = true;
+		}
+
 		if (!cenv->hidden && Boxify(li, cenv)) return(true);
 
 		GListAddHead(li->oldselectors, GListPop(li->selectors));
@@ -594,6 +598,7 @@ void HTMLFinish(HTMLInfo li) {
  * HTMLStart
  */
 void HTMLStart(HTMLInfo li) {
+	HTMLDetailsToggle(li, -1);
 	HTMLStartEnv(li, TAG_DOCUMENT,
 		MLCreateTag(li->hs,
 			"<xxx-document>", strlen("<xxx-document>")));

@@ -11,6 +11,7 @@
 typedef struct InputStateP InputState;
 typedef struct FormStateP FormState;
 typedef struct FieldsetStateP FieldsetState;
+typedef struct IndicatorStateP IndicatorState;
 typedef struct RadioStateP RadioState;
 typedef struct OptionStateP OptionState;
 
@@ -67,6 +68,18 @@ struct FieldsetStateP {
 	HTMLEnv   first_legend_env;
 	bool      has_legend;
 	bool      disabled;
+};
+
+typedef enum {
+	INDICATOR_PROGRESS,
+	INDICATOR_METER
+} IndicatorKind;
+
+struct IndicatorStateP {
+	IndicatorKind kind;
+	double        fraction;           /* clamped 0.0 .. 1.0 */
+	bool          indeterminate;      /* true when <progress> lacks value attr */
+	int           zone;               /* 0=green (optimal), 1=yellow (suboptimal), 2=red */
 };
 
 struct FormStateP {
@@ -340,6 +353,235 @@ void HTMLLegendEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 }
 
 /*
+ * <progress> and <meter> Indicator Bars
+ */
+static bool ParseDoubleAttr(MLElement p, const char *name, double *out) {
+	char *s;
+	char *endptr;
+
+	if (p == NULL || (s = MLFindAttribute(p, (char *)name)) == NULL)
+		return false;
+
+	*out = strtod(s, &endptr);
+	return (endptr != s);
+}
+
+static void RenderIndicator(HTMLInfo li, HTMLBox box, Region r) {
+	IndicatorState *is = (IndicatorState *)box->closure;
+	int x, y, w, h;
+	int inner_x, inner_y, inner_w, inner_h;
+	int fill_w;
+	Pixel track_bg, fill_fg;
+	const char *fill_name;
+
+	(void)r;
+	if (is == NULL || li == NULL || li->dpy == NULL || li->win == None || li->gc == NULL)
+		return;
+
+	/* Inset slightly inside the HTMLBox to leave clean horizontal breathing room */
+	x = box->x + 2;
+	y = box->y + 2;
+	w = (int)box->width - 4;
+	h = (int)box->height - 4;
+	if (w < 8 || h < 6)
+		return;
+
+	/* Resolve track background color */
+	if (GUIGetNamedColor(li->wd, "#e0e0e0", &track_bg) != 0)
+		track_bg = li->bg;
+
+	/* Resolve fill color according to indicator type and HTML5 meter optimum zone */
+	if (is->kind == INDICATOR_PROGRESS) {
+		fill_name = "#2b7de9";
+	} else if (is->zone == 0) {
+		fill_name = "#2e9e44"; /* optimal: green */
+	} else if (is->zone == 1) {
+		fill_name = "#e0a800"; /* suboptimal: amber/yellow */
+	} else {
+		fill_name = "#d93025"; /* critical: red */
+	}
+
+	if (GUIGetNamedColor(li->wd, (char *)fill_name, &fill_fg) != 0)
+		fill_fg = li->fg;
+
+	/* Draw track background */
+	XSetForeground(li->dpy, li->gc, track_bg);
+	XFillRectangle(li->dpy, li->win, li->gc, x, y, (unsigned int)w, (unsigned int)h);
+
+	/* Draw filled indicator bar */
+	inner_x = x + 1;
+	inner_y = y + 1;
+	inner_w = w - 2;
+	inner_h = h - 2;
+
+	if (inner_w > 0 && inner_h > 0) {
+		XSetForeground(li->dpy, li->gc, fill_fg);
+		if (is->kind == INDICATOR_PROGRESS && is->indeterminate) {
+			/* Indeterminate <progress>: centered 35% pulse segment */
+			fill_w = inner_w / 3;
+			if (fill_w < 6) fill_w = 6;
+			if (fill_w > inner_w) fill_w = inner_w;
+			XFillRectangle(li->dpy, li->win, li->gc,
+				inner_x + (inner_w - fill_w) / 2, inner_y,
+				(unsigned int)fill_w, (unsigned int)inner_h);
+		} else {
+			fill_w = (int)(inner_w * is->fraction + 0.5);
+			if (fill_w > inner_w) fill_w = inner_w;
+			if (fill_w > 0) {
+				XFillRectangle(li->dpy, li->win, li->gc,
+					inner_x, inner_y,
+					(unsigned int)fill_w, (unsigned int)inner_h);
+			}
+		}
+	}
+
+	/* Draw 1px border outline */
+	XSetForeground(li->dpy, li->gc, li->fg);
+	XSetLineAttributes(li->dpy, li->gc, 1, LineSolid, CapButt, JoinMiter);
+	XDrawRectangle(li->dpy, li->win, li->gc, x, y,
+		(unsigned int)(w - 1), (unsigned int)(h - 1));
+}
+
+static void CreateIndicatorBox(HTMLInfo li, HTMLEnv env, IndicatorState *is) {
+	HTMLBox box;
+	XFontStruct *font;
+	unsigned int width = 160;
+	unsigned int height = 16;
+
+	font = HTMLGetFont(li, env);
+	if (font != NULL) {
+		height = (unsigned int)(font->ascent + font->descent + 2);
+		if (height < 14) height = 14;
+	}
+
+	box = HTMLCreateBox(li, env);
+	box->width = width + 4;
+	box->height = height + 4;
+	box->baseline = (int)(height + 2);
+	box->render = RenderIndicator;
+	box->closure = is;
+
+	HTMLEnvAddBox(li, env, box);
+}
+
+void HTMLProgressBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	IndicatorState *is;
+	double val = 0.0, max_val = 1.0;
+	bool has_val, has_max;
+
+	env->is_inline = true;
+
+	is = (IndicatorState *)MPCGet(li->mp, sizeof(IndicatorState));
+	is->kind = INDICATOR_PROGRESS;
+
+	has_val = ParseDoubleAttr(p, "value", &val);
+	has_max = ParseDoubleAttr(p, "max", &max_val);
+
+	if (!has_max || max_val <= 0.0)
+		max_val = 1.0;
+
+	if (!has_val) {
+		is->indeterminate = true;
+		is->fraction = 0.0;
+	} else {
+		is->indeterminate = false;
+		if (val < 0.0) val = 0.0;
+		if (val > max_val) val = max_val;
+		is->fraction = val / max_val;
+	}
+
+	CreateIndicatorBox(li, env, is);
+}
+
+void HTMLProgressEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	(void)li;
+	(void)env;
+	(void)p;
+}
+
+void HTMLMeterBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	IndicatorState *is;
+	double val = 0.0, min_val = 0.0, max_val = 1.0;
+	double low_val, high_val, opt_val;
+	bool has_low, has_high, has_opt;
+
+	env->is_inline = true;
+
+	is = (IndicatorState *)MPCGet(li->mp, sizeof(IndicatorState));
+	is->kind = INDICATOR_METER;
+
+	ParseDoubleAttr(p, "min", &min_val);
+	if (!ParseDoubleAttr(p, "max", &max_val))
+		max_val = 1.0;
+	if (max_val < min_val)
+		max_val = min_val;
+
+	if (!ParseDoubleAttr(p, "value", &val))
+		val = 0.0;
+	if (val < min_val) val = min_val;
+	if (val > max_val) val = max_val;
+
+	if (max_val > min_val)
+		is->fraction = (val - min_val) / (max_val - min_val);
+	else
+		is->fraction = 0.0;
+
+	has_low = ParseDoubleAttr(p, "low", &low_val);
+	if (!has_low || low_val < min_val) low_val = min_val;
+	if (low_val > max_val) low_val = max_val;
+
+	has_high = ParseDoubleAttr(p, "high", &high_val);
+	if (!has_high || high_val > max_val) high_val = max_val;
+	if (high_val < low_val) high_val = low_val;
+
+	has_opt = ParseDoubleAttr(p, "optimum", &opt_val);
+	if (!has_opt)
+		opt_val = (min_val + max_val) * 0.5;
+	if (opt_val < min_val) opt_val = min_val;
+	if (opt_val > max_val) opt_val = max_val;
+
+	/* HTML5 meter region rules:
+	 * zone 0 = green (good), zone 1 = yellow (suboptimal), zone 2 = red (bad) */
+	if (has_low && has_high) {
+		if (opt_val < low_val) {
+			/* Lower values are optimal */
+			if (val <= low_val) is->zone = 0;
+			else if (val <= high_val) is->zone = 1;
+			else is->zone = 2;
+		} else if (opt_val > high_val) {
+			/* Higher values are optimal */
+			if (val >= high_val) is->zone = 0;
+			else if (val >= low_val) is->zone = 1;
+			else is->zone = 2;
+		} else {
+			/* Middle [low, high] range is optimal */
+			if (val >= low_val && val <= high_val) is->zone = 0;
+			else is->zone = 1;
+		}
+	} else if (has_low) {
+		if (opt_val < low_val)
+			is->zone = (val <= low_val) ? 0 : 1;
+		else
+			is->zone = (val >= low_val) ? 0 : 1;
+	} else if (has_high) {
+		if (opt_val > high_val)
+			is->zone = (val >= high_val) ? 0 : 1;
+		else
+			is->zone = (val <= high_val) ? 0 : 1;
+	} else {
+		is->zone = 0;
+	}
+
+	CreateIndicatorBox(li, env, is);
+}
+
+void HTMLMeterEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	(void)li;
+	(void)env;
+	(void)p;
+}
+
+/*
  * Functions
  */
 static XFontStruct *GetFont(Widget w) {
@@ -605,11 +847,13 @@ static HTMLBox CreateInputBox(HTMLInfo li, HTMLEnv env, InputState *ci,
  * CreateInputState
  */
 static InputState *CreateInputState(FormState *fs, MLElement p, InputType type) {
-	InputState *ci;ci = (InputState *)MPCGet(fs->li->mp, sizeof(InputState));
+	InputState *ci;
+	ci = (InputState *)MPCGet(fs->li->mp, sizeof(InputState));
 	ci->p = p;
 	ci->id = type;
 	ci->fs = fs;
-	GListAddTail(fs->islist, ci);return(ci);
+	GListAddTail(fs->islist, ci);
+	return(ci);
 }
 
 /*
@@ -711,7 +955,9 @@ static void CreateCheckbox(FormState *fs, HTMLEnv env, MLElement p) {
 	if (MLFindAttribute(p, "checked") != NULL)
 		state = True;
 	else
-		state = False;sensitive = IsControlDisabled(env, p) ? False : True;
+		state = False;
+
+	sensitive = IsControlDisabled(env, p) ? False : True;
 
 	w = XtVaCreateWidget("checkbox",
 		toggleWidgetClass, fs->li->widget,
@@ -876,8 +1122,11 @@ void HTMLButton(HTMLInfo li, HTMLEnv env, MLElement p) {
  */
 void HTMLButtonEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLEnv fenv;
-	XFontStruct *font;if ((fenv = HTMLGetIDEnv(env, TAG_BUTTON)) == NULL)
-		return;char *btext = HTMLGetEnvText(li->mp, env);
+	XFontStruct *font;
+	if ((fenv = HTMLGetIDEnv(env, TAG_BUTTON)) == NULL)
+		return;
+
+	char *btext = HTMLGetEnvText(li->mp, env);
 	if (btext && env->closure) {
 		HTMLBox box = (HTMLBox)env->closure;
 		InputState *ci = (InputState *)box->closure;
@@ -972,7 +1221,8 @@ void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	if ((cols = MLAttributeToInt(elem, "cols")) <= 0)
 		cols = 20;
 
-	width *= cols;ci = CreateInputState(fs, elem, INPUT_TEXTAREA);
+	width *= cols;
+	ci = CreateInputState(fs, elem, INPUT_TEXTAREA);
 	box = CreateInputBox(fs->li, env, ci, width, height);
 	ci->w = w;
 }
@@ -1024,9 +1274,10 @@ static void MakeSelectWidget(HTMLInfo li, FormState *fs, HTMLEnv env) {
 
 	smw = XtVaCreatePopupShell("simplemenu",
 		simpleMenuWidgetClass, w,
-			XtNwidth, 0,
-			XtNheight, 0,
-			NULL);XtVaGetValues(w, XtNfont, &font, NULL);
+		XtNwidth, 0,
+		XtNheight, 0,
+		NULL);
+	XtVaGetValues(w, XtNfont, &font, NULL);
 	width = 0;
 	for (c = (OptionState *)GListGetHead(oplist);
 		c != NULL;
@@ -1068,7 +1319,7 @@ void HTMLOptionEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLObject obj;
 	MLElement elem;
 
-	/* Look up the enclosing  tag first, as  belongs to  */
+	/* Look up the enclosing <select> tag first, as <option> belongs to <select> */
 	senv = HTMLGetIDEnv(env, TAG_SELECT);
 	if (senv != NULL) {
 		formstate = (FormState *)senv->closure;
@@ -1108,7 +1359,7 @@ void HTMLSelectBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	if (fs->oplist == NULL)
 		fs->oplist = GListCreateX(li->mp);
 
-	/* Store FormState directly on the  environment so child
+	/* Store FormState directly on the <select> environment so child <option>
 	 * elements and HTMLSelectEnd always share the exact same oplist */
 	env->closure = fs;
 	return;

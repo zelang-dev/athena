@@ -1,23 +1,7 @@
 /*
  * load.c
  *
- * libhtml - HTML->X renderer
- *
- * Copyright (c) 1996-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ * libhtml5 - HTML->X renderer
  */
 
 
@@ -53,9 +37,14 @@ int HTMLLoadAnchor(HTMLInfo li, HTMLAnchor anchor, int x, int y, char *action, b
 
 	if ((url = MLFindAttribute(anchor->p, "href")) == NULL) return(-1);
 
+	if (strncmp(url, "details-toggle:", 15) == 0) {
+		HTMLDetailsToggle(li, atoi(url + 15));
+		return(0);
+	}
+
 	/*
 	 * This could be trouble.  What if there is a 'target' attribute?
-	 * I think the solutuion is to prepend the base URL to the fragment
+	 * I think the solution is to prepend the base URL to the fragment
 	 * and submit it so that fragment stuff will end up on the document
 	 * stack.
 	 */
@@ -119,6 +108,10 @@ void HTMLPrintAnchor(HTMLInfo li, HTMLAnchor anchor, int x, int y, bool ismap) {
 	MemPool mp;
 
 	if ((url = MLFindAttribute(anchor->p, "href")) == NULL) return;
+
+	if (strncmp(url, "details-toggle:", 15) == 0) {
+		return;
+	}
 
 	if (ismap) {
 		mp = MPCreate();

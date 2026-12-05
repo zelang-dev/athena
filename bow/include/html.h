@@ -421,6 +421,10 @@ void HTMLSelectEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLTextareaEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLButton(HTMLInfo li, HTMLEnv env, MLElement p);
 void HTMLButtonEnd(HTMLInfo li, HTMLEnv env, MLElement p);
+void HTMLProgressBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLProgressEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLMeterBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLMeterEnd(HTMLInfo, HTMLEnv, MLElement);
 
 /*
  * inline.c
@@ -504,6 +508,13 @@ void HTMLCenterEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLNoop(HTMLInfo, HTMLEnv, MLElement);
 bool HTMLIsHiddenElement(HTMLInfo, MLElement);
 void HTMLResolveColor(HTMLInfo, HTMLEnv, MLElement);
+void HTMLDetailsBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLDetailsEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLDetailsData(HTMLInfo, HTMLEnv, MLElement);
+bool HTMLDetailsIsClosedEnv(HTMLEnv);
+void HTMLDetailsToggle(HTMLInfo, int);
+void HTMLSummaryBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLSummaryEnd(HTMLInfo, HTMLEnv, MLElement);
 
 /*
  * table.c
