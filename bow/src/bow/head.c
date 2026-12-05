@@ -85,7 +85,7 @@ static void CreateWidgets(BowContext wc) {
 		wc->athena->app->app_data = (void *)wc;
 		ats_toolbar_set(wc->athena, box, Home, NULL, "Home", false);
 		ats_toolbar_set(wc->athena, box, Back, NULL, "<", false);
-		//toolcmd = ats_toolbar_set(wc->athena, form, cb_forward, "forward.xpm", "Forward", false);
+		//toolcmd = ats_toolbar_set(wc->athena, box, cb_forward, NULL, ">", false);
 		ats_toolbar_set(wc->athena, box, Reload, NULL, "<>", false);
 		form = ats_toolbar_set(wc->athena, box, Cancel, NULL, "Stop", false);
 

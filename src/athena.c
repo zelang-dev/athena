@@ -106,6 +106,10 @@ static inline void blend_onwhite(unsigned char *dst, unsigned char *src) {
 static Pixmap pixmap_from_rgba(Display *dpy, Drawable drawable, int width, int height, unsigned char *data) {
 	int x, y, depth = DefaultDepth(dpy, DefaultScreen(dpy));
 	Visual *visual = DefaultVisual(dpy, DefaultScreen(dpy));
+	if (!dpy || drawable == None || width <= 0 || height <= 0 || !data) {
+		fprintf(stderr, "Error: Invalid dimensions (%dx%d) or arguments for Pixmap.\n", width, height);
+		return None;
+	}
 
 	XImage *ximg = XCreateImage(dpy, visual, depth, ZPixmap, 0, NULL, width, height, 32, 0);
 	if (!ximg) {
@@ -128,7 +132,7 @@ static Pixmap pixmap_from_rgba(Display *dpy, Drawable drawable, int width, int h
 		}
 	}
 
-	Pixmap pixmap = XCreatePixmap(dpy, DefaultRootWindow(dpy), width, height, depth);
+	Pixmap pixmap = XCreatePixmap(dpy, drawable, width, height, depth);
 	if (pixmap == None) {
 		fprintf(stderr, "Error: Failed to create Pixmap.\n");
 		free(ximg->data);
@@ -703,9 +707,14 @@ Pixmap ats_image_get(ats_wnd alpha, Display *dpy, const char *filename, unsigned
 		}
 	}
 
-	if (!has_image) {
-		fprintf(stderr, "Failed to load image\n");
-		return 0;
+	if (!has_image || !data || x <= 0 || y <= 0) {
+		fprintf(stderr, "Failed to load image or invalid dimensions (%dx%d)\n", x, y);
+		if (data) {
+			if (is_webp) WebPFree(data);
+			else free(data);
+		}
+
+		return None;
 	}
 
 	// Determine background color

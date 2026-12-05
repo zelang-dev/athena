@@ -777,6 +777,7 @@ static void SubmitCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
  */
 static void ResetCallback(Widget w, XtPointer cldata, XtPointer cbdata) {
 }
+
 /*
  * OnClickCallback
  */
@@ -1105,7 +1106,7 @@ void HTMLButton(HTMLInfo li, HTMLEnv env, MLElement p) {
 	if ((fenv = HTMLGetIDEnv(env, TAG_BUTTON)) == NULL)
 		return;
 
-	fs = ResolveFormState(li, env, p);
+	fs = HTMLCreateFormState(li, env, p, NULL);
 	if (!fs)
 		return;
 	type = MLFindAttribute(p, "type");

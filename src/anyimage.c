@@ -89,40 +89,61 @@ unsigned char *read_nsvg(const char *filename, int *x, int *y) {
 }
 
 unsigned char *memory_nsvg(const unsigned char *buffer, size_t len, int *x, int *y) {
-	NSVGimage *shapes = NULL;
-	NSVGrasterizer *rast = NULL;
-	unsigned char *data = NULL;
+	// NSVG requires a null-terminated string; copy if data is not guaranteed null-terminated
+	if (!buffer || len <= 0 || !x || !y)
+		return NULL;
 
-	if ((shapes = nsvgParse((char *)buffer, "px", 96.0f))) {
-		if (!shapes->width && !shapes->height) {
-			nsvgDelete(shapes);
-			return NULL;
+	NSVGimage *image = nsvgParse((char *)buffer, "px", 96.0f);
+	if (!image)
+		return NULL;
+
+	int w = (int)(image->width + 0.5f);
+	int h = (int)(image->height + 0.5f);
+	float tx = 0.0f, ty = 0.0f;
+
+	// Fallback if SVG omitted width/height (e.g., width="100%" without viewBox)
+	if ((w <= 0 || h <= 0) && image->shapes != NULL) {
+		float minx = image->shapes->bounds[0];
+		float miny = image->shapes->bounds[1];
+		float maxx = image->shapes->bounds[2];
+		float maxy = image->shapes->bounds[3];
+
+		NSVGshape *s;
+		for (s = image->shapes->next; s != NULL; s = s->next) {
+			if (s->bounds[0] < minx) minx = s->bounds[0];
+			if (s->bounds[1] < miny) miny = s->bounds[1];
+			if (s->bounds[2] > maxx) maxx = s->bounds[2];
+			if (s->bounds[3] > maxy) maxy = s->bounds[3];
 		}
 
-		rast = nsvgCreateRasterizer();
-		if (!rast) {
-			fprintf(stderr, "Raster allocation failed\n");
-			nsvgDelete(shapes);
-			return NULL;
-		}
-
-		data = malloc(shapes->width * shapes->height * 4);
-		if (!data) {
-			fprintf(stderr, "Memory allocation failed\n");
-			nsvgDeleteRasterizer(rast);
-			nsvgDelete(shapes);
-			return NULL;
-		}
-
-		nsvgRasterize(rast, shapes, 0, 0, 1.0f, data, shapes->width, shapes->height, shapes->width * 4);
-		nsvgDeleteRasterizer(rast);
-		nsvgDelete(shapes);
-		*x = (int)shapes->width;
-		*y = (int)shapes->height;
-		return data;
+		w = (int)(maxx - minx + 0.5f);
+		h = (int)(maxy - miny + 0.5f);
+		tx = -minx;
+		ty = -miny;
 	}
 
-	return NULL;
+	// Reject empty/unrenderable SVGs before X11 ever sees 0x0 dimensions
+	if (w <= 0 || h <= 0) {
+		nsvgDelete(image);
+		return NULL;
+	}
+
+	unsigned char *rgba = (unsigned char *)malloc((size_t)w * (size_t)h * 4);
+	NSVGrasterizer *rast = nsvgCreateRasterizer();
+	if (!rgba || !rast) {
+		free(rgba);
+		if (rast) nsvgDeleteRasterizer(rast);
+		nsvgDelete(image);
+		return NULL;
+	}
+
+	nsvgRasterize(rast, image, tx, ty, 1.0f, rgba, w, h, w * 4);
+	nsvgDeleteRasterizer(rast);
+	nsvgDelete(image);
+
+	*x = w;
+	*y = h;
+	return rgba;
 }
 
 /* Custom read function for TIFFClientOpen */
@@ -353,7 +374,6 @@ unsigned char *read_avif(const char *filename, int *x, int *y) {
 unsigned char *memory_avif(const unsigned char *buffer, size_t len, int *x, int *y) {
 	avifDecoder *decoder = avifDecoderCreate();
 	if (!decoder) {
-		trace;
 		fprintf(stderr, "Failed to create AVIF decoder\n");
 		return NULL;
 	}
@@ -420,7 +440,7 @@ unsigned char *read_file(const char *filename, int *len) {
 	fseek(fp, 0, SEEK_END);
 	long file_size = ftell(fp);
 	fseek(fp, 0, SEEK_SET);
-	unsigned char *file_data = malloc(file_size);
+	unsigned char *file_data = malloc(file_size + 1);
 	if (!file_data) {
 		fprintf(stderr, "Memory allocation failed.\n");
 		fclose(fp);
@@ -436,5 +456,6 @@ unsigned char *read_file(const char *filename, int *len) {
 
 	fclose(fp);
 	*len = (int)file_size;
+	file_data[file_size] = '\0';
 	return file_data;
 }

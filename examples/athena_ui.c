@@ -279,6 +279,8 @@ int main(int argc, char **argv) {
 			ats_tooltip_set(&ui, image, "parrot `webp` image");
 			image = ats_anyimage_set(&ui, box, "../examples/cow-avif.avif");
 			ats_tooltip_set(&ui, image, "cow `avif` image");
+			image = ats_anyimage_set(&ui, box, "../examples/red-outer-rings-icon.svg");
+			ats_tooltip_set(&ui, image, "rings `svg` image");
 
 			ats_t video = {0};
 			ats_wnd movie = ats_tabsbox_set("Video", tabs);
