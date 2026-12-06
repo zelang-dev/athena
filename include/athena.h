@@ -243,9 +243,6 @@
 #endif
 
 #define __ATS_SEPERATOR__ 	0, 0, 0, 0, 0
-#include <GL/gl.h>
-#include <GL/glx.h>
-#include <GL/glu.h>
 
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
@@ -631,7 +628,6 @@ struct ats_info_s {
 	XtAppContext app_con;
 	GC gc;
 	XVisualInfo *vi;
-	GLXContext glc;
 	XImage *img;
 	XFontStruct *font_button;
 	void (*closer)(void);

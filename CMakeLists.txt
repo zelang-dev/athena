@@ -67,7 +67,6 @@ else()
 			DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/include)
 	endif()
 
-	find_package(OpenGL QUIET COMPONENTS GLX)
 	find_package(TIFF REQUIRED)
 	find_package(LIBAVIF QUIET COMPONENTS AOM)
 	if(NOT LIBAVIF_FOUND)
@@ -115,9 +114,20 @@ else()
 		PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 		PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
-	find_package(X11 REQUIRED COMPONENTS Xmu Xt)
+	find_package(X11 REQUIRED COMPONENTS Xmu Xt OPTIONAL_COMPONENTS XRender)
+	set(XRENDER X11::Xrender)
+	if(NOT X11_Xrender_FOUND)
+		unset(XRENDER)
+		message(STATUS "XRender not found, installation optional:
+		`sudo apt install libxrender-dev`
+		`dnf install libXrender-devel`")
+	endif()
+
 	if(BUILD_NATIVE_XAW)
 		find_library(X11_Xaw_LIB Xaw)
+		set(ATHENA Xaw ${XRENDER})
+	else()
+		set(ATHENA Xaw95 ${XRENDER})
 	endif(BUILD_NATIVE_XAW)
 
 	target_include_directories(Xaw95
@@ -149,27 +159,17 @@ else()
 		$<INSTALL_INTERFACE:${OPENSSL_INCLUDE_DIR}>)
 
 	if(BUILD_NATIVE_XAW)
-		target_compile_definitions(${PROJECT_NAME}
-			PUBLIC MOWITZ_DATA="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena"
-			PUBLIC DEFAULT_PIXPATH="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena/pixmaps"
-			PUBLIC NATIVE_XAW=1)
-		target_link_libraries(${PROJECT_NAME}
-			Xaw X11::Xmu X11::Xt Xpm X11::X11 OpenGL::GL OpenGL::GLU
-			${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY} opentls crypto dl m Threads::Threads
-			TIFF::TIFF avif ${AOM_LIBRARIES} ${WebP_LIBRARY} ${WebP_DECODER_LIBRARY}
-			ALSA::ALSA avformat avcodec swscale avutil swresample ${FFMPEG_LIBRARIES}
-			)
-	else()
-		target_compile_definitions(${PROJECT_NAME}
-			PUBLIC MOWITZ_DATA="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena"
-			PUBLIC DEFAULT_PIXPATH="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena/pixmaps")
-		target_link_libraries(${PROJECT_NAME}
-			Xaw95 X11::Xmu X11::Xt Xpm X11::X11 OpenGL::GL OpenGL::GLU
-			${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY} opentls crypto dl m Threads::Threads
-			TIFF::TIFF avif ${AOM_LIBRARIES} ${WebP_LIBRARY} ${WebP_DECODER_LIBRARY}
-			ALSA::ALSA avformat avcodec swscale avutil swresample ${FFMPEG_LIBRARIES}
-			)
+		target_compile_definitions(${PROJECT_NAME} PUBLIC NATIVE_XAW=1)
 	endif(BUILD_NATIVE_XAW)
+
+	target_compile_definitions(${PROJECT_NAME}
+		PUBLIC MOWITZ_DATA="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena"
+		PUBLIC DEFAULT_PIXPATH="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena/pixmaps")
+	target_link_libraries(${PROJECT_NAME}
+		${ATHENA} X11::Xmu X11::Xt Xpm X11::X11 ALSA::ALSA
+		${OPENSSL_SSL_LIBRARY} ${OPENSSL_CRYPTO_LIBRARY} opentls crypto dl m Threads::Threads
+		TIFF::TIFF avif ${AOM_LIBRARIES} ${WebP_LIBRARY} ${WebP_DECODER_LIBRARY}
+		avformat avcodec swscale avutil swresample ${FFMPEG_LIBRARIES})
 endif()
 
 if(BUILD_QUICKJS_NG)
