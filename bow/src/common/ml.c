@@ -1,33 +1,11 @@
 /*
  * ml.c
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * Bogus parser for things that kind of maybe look like HTML/SGML.
- * Or something.
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
-
-
 
 #include <stdio.h>
 #include <ctype.h>
 
 #include <string.h>
-
 
 #include "common.h"
 #include "ml.h"
@@ -41,6 +19,7 @@ typedef enum {
 	MLS_COMMENT,                /* inside comment */
 	MLS_RAW_SCRIPT,             /* raw text inside <script>...</script> */
 	MLS_RAW_STYLE,              /* raw text inside <style>...</style> */
+	MLS_RAW_SVG,                /* raw XML inside <svg>...</svg> */
 	MLS_DATA,                   /* between tags */
 	MLS_START                   /* start state */
 } MLStateID;
@@ -216,67 +195,204 @@ struct entity {
 };
 
 /*
- * hs_condense
+ * Decode a Unicode codepoint into ISO-8859-1 (0x00..0xFF) or readable ASCII fallback
+ * so 8-bit X11 fonts render clean text instead of multi-byte UTF-8 garbage.
+ */
+static size_t encode_latin1_fallback(unsigned int cp, char *out) {
+	if (cp <= 0xFF) {
+		/* Control range 0x80..0x9F in Windows-1252 / Unicode punctuation */
+		switch (cp) {
+			case 0x80: out[0] = 'E'; out[1] = 'U'; out[2] = 'R'; return 3;
+			case 0x85: out[0] = '.'; out[1] = '.'; out[2] = '.'; return 3;
+			case 0x91:
+			case 0x92: out[0] = '\''; return 1;
+			case 0x93:
+			case 0x94: out[0] = '"'; return 1;
+			case 0x95: out[0] = '*'; return 1;
+			case 0x96: out[0] = '-'; return 1;
+			case 0x97: out[0] = '-'; out[1] = '-'; return 2;
+			case 0x99: out[0] = '('; out[1] = 'T'; out[2] = 'M'; out[3] = ')'; return 4;
+			default:
+				if (cp >= 0x80 && cp <= 0x9F) {
+					out[0] = ' ';
+					return 1;
+				}
+				out[0] = (char)cp;
+				return 1;
+		}
+	}
+
+	switch (cp) {
+		case 0x2010:
+		case 0x2011:
+		case 0x2012:
+		case 0x2013: /* en-dash */
+			out[0] = '-'; return 1;
+		case 0x2014:
+		case 0x2015: /* em-dash */
+			out[0] = '-'; out[1] = '-'; return 2;
+		case 0x2018:
+		case 0x2019:
+		case 0x201A: /* single quotes */
+			out[0] = '\''; return 1;
+		case 0x201C:
+		case 0x201D:
+		case 0x201E: /* double quotes */
+			out[0] = '"'; return 1;
+		case 0x2022:
+		case 0x2023:
+		case 0x25AA:
+		case 0x25CF: /* bullets */
+			out[0] = '*'; return 1;
+		case 0x2026: /* ellipsis */
+			out[0] = '.'; out[1] = '.'; out[2] = '.'; return 3;
+		case 0x20AC: /* euro */
+			out[0] = 'E'; out[1] = 'U'; out[2] = 'R'; return 3;
+		case 0x2122: /* trademark */
+			out[0] = '('; out[1] = 'T'; out[2] = 'M'; out[3] = ')'; return 4;
+		case 0x2190: out[0] = '<'; out[1] = '-'; return 2;
+		case 0x2191: out[0] = '^'; return 1;
+		case 0x2192: out[0] = '-'; out[1] = '>'; return 2;
+		case 0x2193: out[0] = 'v'; return 1;
+		case 0x2212: out[0] = '-'; return 1;
+		case 0x00A0:
+		case 0x2002:
+		case 0x2003:
+		case 0x2009:
+		case 0x200A:
+		case 0x200B: /* spaces / zero-width space */
+			out[0] = ' '; return 1;
+		default:
+			out[0] = '?';
+			return 1;
+	}
+}
+
+/*
+ * hs_condense: decode HTML entities AND multi-byte UTF-8 sequences into 8-bit Latin-1/ASCII.
  */
 static char *hs_condense(MLState hs, char *text, size_t len, size_t *newlen) {
-	char *cp, *lastcp;
+	unsigned char *cp, *lastcp;
 	size_t i;
 	char *b, *bcp;
-	char *x;
+	unsigned char *x;
 
 	if (!hs)
 		return NULL;
 
-	/*
-	 * allocate a buffer for the new text.  the new text will be smaller than
-	 * the incoming text
-	 */
-	b = (char *)MPGet(hs->mp, len + 1);
+	/* Worst-case expansion is 1 byte -> 4 chars (e.g. ™ -> (TM)) */
+	b = (char *)MPGet(hs->mp, len * 4 + 1);
 	bcp = b;
 
-	for (cp = text, lastcp = text + len; cp < lastcp; cp++) {
-	  /*
-	   * Found entity and there is at least one more character?
-	   */
+	for (cp = (unsigned char *)text, lastcp = (unsigned char *)text + len; cp < lastcp; cp++) {
 		if (*cp == '&') {
 			for (x = cp; x < lastcp && *x != ';' && !isspace8(*x); x++)
 				;
-			if (x < lastcp)                              /* found end of entity ? */
-			{
-				if (*x == '\r') x++;                       /* this may die */
-				if (*(cp + 1) == '#')                      /* number given ? */
-				{
-					*bcp = (char)atoi(cp + 2);               /* get the character */
-					bcp++;
+			if (x < lastcp && *x == ';') {
+				if (*(cp + 1) == '#') {
+					unsigned int code = 0;
+					if (*(cp + 2) == 'x' || *(cp + 2) == 'X')
+						code = (unsigned int)strtoul((char *)(cp + 3), NULL, 16);
+					else
+						code = (unsigned int)strtoul((char *)(cp + 2), NULL, 10);
+					bcp += encode_latin1_fallback(code, bcp);
 					cp = x;
+					continue;
 				} else {
-					char *crap;
-
-					/* Search in the table of entity names */
-					for (i = 0, crap = cp + 1; clist[i].text != NULL; i++) {
-						if (strncmp(clist[i].text, crap, clist[i].len) == 0) {
-							*bcp = clist[i].c;
-							bcp++;
+					char *crap = (char *)(cp + 1);
+					size_t elen = (size_t)(x - (cp + 1));
+					bool matched = false;
+					for (i = 0; clist[i].text != NULL; i++) {
+						if ((size_t)clist[i].len == elen &&
+							strncmp(clist[i].text, crap, elen) == 0) {
+							*bcp++ = (char)clist[i].c;
 							cp = x;
+							matched = true;
 							break;
 						}
 					}
+					if (!matched) {
+						if (elen == 5 && strncmp("mdash", crap, 5) == 0) {
+							bcp += encode_latin1_fallback(0x2014, bcp); cp = x; continue;
+						} else if (elen == 5 && strncmp("ndash", crap, 5) == 0) {
+							bcp += encode_latin1_fallback(0x2013, bcp); cp = x; continue;
+						} else if (elen == 4 && strncmp("bull", crap, 4) == 0) {
+							bcp += encode_latin1_fallback(0x2022, bcp); cp = x; continue;
+						} else if (elen == 6 && strncmp("hellip", crap, 6) == 0) {
+							bcp += encode_latin1_fallback(0x2026, bcp); cp = x; continue;
+						} else if (elen == 5 && (strncmp("ldquo", crap, 5) == 0 || strncmp("rdquo", crap, 5) == 0)) {
+							*bcp++ = '"'; cp = x; continue;
+						} else if (elen == 5 && (strncmp("lsquo", crap, 5) == 0 || strncmp("rsquo", crap, 5) == 0)) {
+							*bcp++ = '\''; cp = x; continue;
+						} else if (elen == 4 && strncmp("apos", crap, 4) == 0) {
+							*bcp++ = '\''; cp = x; continue;
+						}
+					} else {
+						continue;
+					}
 				}
 			}
-			if (cp < x) {
-				*bcp = *cp;
-				bcp++;
+			*bcp++ = (char)*cp;
+		} else if (*cp >= 0x80) {
+			/* Decode multi-byte UTF-8 sequence */
+			unsigned int code = 0;
+			size_t seq = 0;
+			if ((*cp & 0xE0) == 0xC0 && cp + 1 < lastcp && (cp[1] & 0xC0) == 0x80) {
+				code = ((cp[0] & 0x1F) << 6) | (cp[1] & 0x3F);
+				seq = 1;
+			} else if ((*cp & 0xF0) == 0xE0 && cp + 2 < lastcp &&
+				(cp[1] & 0xC0) == 0x80 && (cp[2] & 0xC0) == 0x80) {
+				code = ((cp[0] & 0x0F) << 12) | ((cp[1] & 0x3F) << 6) | (cp[2] & 0x3F);
+				seq = 2;
+			} else if ((*cp & 0xF8) == 0xF0 && cp + 3 < lastcp &&
+				(cp[1] & 0xC0) == 0x80 && (cp[2] & 0xC0) == 0x80 && (cp[3] & 0xC0) == 0x80) {
+				code = ((cp[0] & 0x07) << 18) | ((cp[1] & 0x3F) << 12) |
+					((cp[2] & 0x3F) << 6) | (cp[3] & 0x3F);
+				seq = 3;
+			}
+			if (seq > 0) {
+				bcp += encode_latin1_fallback(code, bcp);
+				cp += seq;
+			} else {
+				/* Already single-byte Latin-1 */
+				*bcp++ = (char)*cp;
 			}
 		} else {
-			*bcp = *cp;                                 /* not part of entity */
-			bcp++;
+			*bcp++ = (char)*cp;
 		}
 	}
 
-	*newlen = bcp - b;
+	*newlen = (size_t)(bcp - b);
 	*bcp = '\0';
 
 	return(b);
+}
+
+/*
+ * hs_create_text
+ */
+static MLElement hs_create_text(MLState hs, char *text, size_t len) {
+	char *cp;
+	size_t newlen;
+	size_t i;
+	MLElement p;
+
+	if (!hs)
+		return NULL;
+
+	/* Check for an entity or non-ASCII UTF-8 byte */
+	for (cp = text, i = 0; i < len && *cp != '&' && (unsigned char)*cp < 0x80; cp++, i++)
+		;
+
+	if (i == len) p = hs_create_element(hs, text, len);
+	else {
+		cp = hs_condense(hs, text, len, &newlen);
+		p = hs_create_element(hs, cp, newlen);
+	}
+
+	p->type = ML_DATA;
+
+	return(p);
 }
 
 /*
@@ -372,34 +488,6 @@ static MLElement hs_create_element(MLState hs, char *ptext, size_t plen) {
 }
 
 /*
- * hs_create_text
- */
-static MLElement hs_create_text(MLState hs, char *text, size_t len) {
-	char *cp;
-	size_t newlen;
-	size_t i;
-	MLElement p;
-
-	if (!hs)
-		return NULL;
-
-	/* Check for an entity */
-	for (cp = text, i = 0; i < len && *cp != '&'; cp++, i++)
-		;
-
-	if (i == len) p = hs_create_element(hs, text, len);
-	else {
-	  /* found an entity...condense */
-		cp = hs_condense(hs, text, len, &newlen);
-		p = hs_create_element(hs, cp, newlen);
-	}
-
-	p->type = ML_DATA;
-
-	return(p);
-}
-
-/*
  * hs_create_tag
  */
 static MLElement hs_create_tag(MLState hs, char *text, size_t len) {
@@ -460,6 +548,18 @@ void hs_handle_data(MLState hs, char *data, size_t len, bool dend) {
 
 	if (!hs || data == NULL || len == 0) return;
 
+	if (hs->off == 0 && len >= 4) {
+		const unsigned char *u = (const unsigned char *)data;
+		if ((u[0] == 0x89 && u[1] == 'P' && u[2] == 'N' && u[3] == 'G') ||
+			(u[0] == 0x1F && u[1] == 0x8B) ||
+			(u[0] == 0xFF && u[1] == 0xD8 && u[2] == 0xFF) ||
+			(u[0] == 'G' && u[1] == 'I' && u[2] == 'F' && u[3] == '8') ||
+			(u[0] == 'w' && u[1] == 'O' && u[2] == 'F' && (u[3] == 'F' || u[3] == '2'))) {
+			hs->off = len;
+			return;
+		}
+	}
+
 	hs->data = data;
 	hs->len = len;
 
@@ -493,6 +593,10 @@ void hs_handle_data(MLState hs, char *data, size_t len, bool dend) {
 					} else if (strcasecmp(n->ta->name, "style") == 0) {
 						hs_push(hs, MLS_RAW_STYLE);
 						continue;
+					} else if (strcasecmp(n->ta->name, "svg") == 0) {
+						hs_push(hs, MLS_RAW_SVG);
+						hs->plist->off = poff; /* include "<svg ...>" */
+						continue;
 					}
 				}
 				hs_push(hs, MLS_DATA);
@@ -506,13 +610,29 @@ void hs_handle_data(MLState hs, char *data, size_t len, bool dend) {
 				hs_push(hs, MLS_AVS);
 				hs->off++;
 			} else hs->off++;
-		} else if (IN_STATE(hs, MLS_RAW_SCRIPT) || IN_STATE(hs, MLS_RAW_STYLE)) {
-			const char *endtag = IN_STATE(hs, MLS_RAW_SCRIPT) ? "</script" : "</style";
+		} else if (IN_STATE(hs, MLS_RAW_SCRIPT) || IN_STATE(hs, MLS_RAW_STYLE) || IN_STATE(hs, MLS_RAW_SVG)) {
+			bool is_svg = IN_STATE(hs, MLS_RAW_SVG);
+			const char *endtag = IN_STATE(hs, MLS_RAW_SCRIPT) ? "</script" :
+				IN_STATE(hs, MLS_RAW_STYLE) ? "</style" : "</svg";
 			size_t elen = strlen(endtag);
 			if (*cp == '<' && hs->off + elen < len &&
 				strncasecmp(cp, endtag, elen) == 0 &&
 				(cp[elen] == '>' || isspace((unsigned char)cp[elen]))) {
 				poff = hs_pop(hs);
+				if (is_svg) {
+					/* Advance past "</svg...>" so the whole <svg>...</svg> is in one ML_DATA */
+					size_t end_close = hs->off + elen;
+					while (end_close < len && hs->data[end_close] != '>')
+						end_close++;
+					if (end_close < len)
+						end_close++;
+					n = hs_create_element(hs, hs->data + poff, end_close - poff);
+					n->type = ML_DATA;
+					hs_add_element(hs, n);
+					hs->off = end_close;
+					hs_push(hs, MLS_DATA);
+					continue;
+				}
 				if (hs->off > poff) {
 					n = hs_create_element(hs, hs->data + poff, hs->off - poff);
 					n->type = ML_DATA;
@@ -629,6 +749,13 @@ void MLGetText(MLElement p, char **text, size_t *len) {
 	if (p) {
 		*text = p->ptext;
 		*len = p->plen;
+	}
+}
+
+void MLSetText(MLElement p, char *text, size_t len) {
+	if (p) {
+		p->ptext = text;
+		p->plen = len;
 	}
 }
 

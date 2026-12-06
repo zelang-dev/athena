@@ -439,6 +439,7 @@ void HTMLCanvasStrokeSegments(XSegment *segs, int nsegs, const char *color_str);
 void HTMLCanvasFlush(void);
 void HTMLCanvasGetBounds(int *x, int *y, int *w, int *h);
 void HTMLCanvasFillPolygon(XPoint *pts, int npts, const char *color_str);
+void HTMLSvgData(HTMLInfo li, HTMLEnv env, MLElement p);
 
 /*
  * script.c

@@ -1,21 +1,5 @@
 /*
  * http.c
- *
- * Copyright (C) 1993-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
 #include <stdio.h>
@@ -351,7 +335,8 @@ static byte *HTTPRequest_UserAgent(HTTPInfo *hi, ssize_t *len) {
 	size_t linelen;
 
 	ua = ResourceGetString(hi->cres, "http.userAgent");
-	if (ua == NULL) return(NULL);
+	if (ua == NULL || *ua == '\0')
+		ua = "Bow/"BOW_VERSION" (http://zelang.dev/bow; support@zelang.dev)";
 
 	linelen = strlen(uaformat) + strlen(ua) + 1;
 	line = (char *)MPGet(hi->rmp, linelen);
@@ -555,14 +540,18 @@ static byte *HTTPBuildRequest(HTTPInfo *hi, ssize_t *len) {
 		else if (hi->nline == 2) line = HTTPRequest_UserAgent(hi, len);
 		else if (hi->nline == 3) line = HTTPRequest_Accept(hi, len);
 		else if (hi->nline == 4) line = HTTPRequest_AcceptLang(hi, len);
-		else if (hi->nline == 5) line = HTTPRequest_Pragma(hi, len);
-		else if (hi->nline == 6) line = HTTPRequest_Auth(hi, len);
+		else if (hi->nline == 5) {
+			const char *ae = "Accept-Encoding: identity\r\n";
+			*len = strlen(ae);
+			line = (byte *)MPStrDup(hi->rmp, ae);
+		} else if (hi->nline == 6) line = HTTPRequest_Pragma(hi, len);
+		else if (hi->nline == 7) line = HTTPRequest_Auth(hi, len);
 		/* this must be last */
-		else if (hi->nline == 7) line = HTTPRequest_Data1(hi, len);
-		else if (hi->nline == 8) {
+		else if (hi->nline == 8) line = HTTPRequest_Data1(hi, len);
+		else if (hi->nline == 9) {
 			*len = strlen("\r\n");
 			line = (byte *)MPStrDup(hi->rmp, "\r\n");
-		} else if (hi->nline == 9) line = HTTPRequest_Data2(hi, len);
+		} else if (hi->nline == 10) line = HTTPRequest_Data2(hi, len);
 		else break;
 		hi->nline++;
 	} while (line == NULL && *len != -1);

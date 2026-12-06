@@ -396,7 +396,13 @@ BowRequest *RequestCreate(BowResources cres, char *url, char *base) {
 		if ((rurl = CMethodCharPtr(hooks->resolve_url)(mp, url, base)) == NULL) {
 			MPDestroy(mp);
 			return(NULL);
-		} else rup = URLParse(mp, rurl);
+		} else {
+			rup = URLParse(mp, rurl);
+			if (rup != NULL && rup->scheme != NULL &&
+				strcasecmp(rup->scheme, jscheme) != 0) {
+				hooks = SourceGetHooks(cres, rup->scheme);
+			}
+		}
 	} else {
 	  /*
 	   * Try using the general parser.

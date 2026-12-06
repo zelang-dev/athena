@@ -1,21 +1,5 @@
 /*
  * cmisc.c
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
 #include <stdio.h>
@@ -70,12 +54,12 @@ BowRenderHooks *RenderGetHooks(BowResources cres, char *content) {
 
 	if (content == NULL) return(NULL);
 
-	rlen = strlen(content);
+	rlen = strcspn(content, "; \t\r\n");
 
 	list = cres->renderhooks;
 	for (rh = (BowRenderHooks *)GListGetHead(list); rh != NULL;
 		rh = (BowRenderHooks *)GListGetNext(list)) {
-		if (strlen(rh->content) == rlen && strcasecmp(rh->content, content) == 0) {
+		if (strlen(rh->content) == rlen && strncasecmp(rh->content, content, rlen) == 0) {
 			return(rh);
 		}
 	}
@@ -112,41 +96,44 @@ struct BowType {
 
 static struct BowType def_mtlist[] =
 {
-  {"text/html", "html"},
-  {"text/html", "htm"},
-  {"text/plain", "txt"},
-  {"text/javascript", "mjs"},
-  {"text/javascript", "js"},
-  {"text/css", "css"},
-  {"image/gif", "gif"},
-  {"image/xbm", "xbm"},
-  {"image/x-svg", "svg"},
-  {"image/svg", "svg"},
-  {"image/x-xpixmap", "xpm"},
-  {"image/x-portable-anymap", "pnm"},
-  {"image/x-portable-bitmap", "pbm"},
-  {"image/x-portable-graymap", "pgm"},
-  {"image/x-portable-pixmap", "ppm"},
-  {"image/jpeg", "jpg"},
-  {"image/jpeg", "jpeg"},
-  {"image/tiff", "tiff"},
-  {"image/tiff", "tif"},
-  {"image/x-fits", "fit"},
-  {"image/x-fits", "fits"},
-  {"image/x-fits", "fts"},
-  {"image/x-png", "png"},
-  {"image/png", "png"},
-  {"audio/basic", "au"},
-  {"audio/basic", "snd"},
-  {"text/x-compress-html", "html.Z"},
-  {"text/x-gzip-html", "html.gz"},
-  {"application/postscript", "ps"},
-  {"application/x-dvi", "dvi"},
-  {"application/x-gzip", "gz"},
-  {"application/x-compress", "Z"},
-  {"application/x-tar", "tar"},
-  {"video/mpeg", "mpeg"},
-  {"video/mpeg", "mpg"},
+  {"text/html", ".html"},
+  {"text/html", ".htm"},
+  {"text/plain", ".txt"},
+  {"text/javascript", ".mjs"},
+  {"text/javascript", ".js"},
+  {"text/css", ".css"},
+  {"image/gif", ".gif"},
+  {"image/xbm", ".xbm"},
+  {"image/svg+xml", ".svg"},
+  {"image/x-svg", ".svg"},
+  {"image/svg", ".svg"},
+  {"image/webp", ".webp"},
+  {"image/avif", ".avif"},
+  {"image/x-xpixmap", ".xpm"},
+  {"image/x-portable-anymap", ".pnm"},
+  {"image/x-portable-bitmap", ".pbm"},
+  {"image/x-portable-graymap", ".pgm"},
+  {"image/x-portable-pixmap", ".ppm"},
+  {"image/jpeg", ".jpg"},
+  {"image/jpeg", ".jpeg"},
+  {"image/tiff", ".tiff"},
+  {"image/tiff", ".tif"},
+  {"image/x-fits", ".fit"},
+  {"image/x-fits", ".fits"},
+  {"image/x-fits", ".fts"},
+  {"image/png", ".png"},
+  {"image/x-png", ".png"},
+  {"audio/basic", ".au"},
+  {"audio/basic", ".snd"},
+  {"text/x-compress-html", ".html.Z"},
+  {"text/x-gzip-html", ".html.gz"},
+  {"application/postscript", ".ps"},
+  {"application/x-dvi", ".dvi"},
+  {"application/x-gzip", ".gz"},
+  {"application/x-compress", ".Z"},
+  {"application/x-tar", ".tar"},
+  {"video/mpeg", ".mpeg"},
+  {"video/mpeg", ".mpg"},
   {NULL, NULL},
 };
 

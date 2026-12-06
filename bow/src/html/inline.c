@@ -25,6 +25,7 @@ struct HTMLInlineP {
 
 	unsigned int width, height, border;
 	unsigned int vspace, hspace;
+	HTMLAttribID align;
 	char *mapurl;
 	bool ismap;
 	HTMLEnv env;
@@ -112,19 +113,13 @@ static void DestroyInline(HTMLInfo li, HTMLBox box) {
  */
 static void AddInline(HTMLInline isp) {
 	HTMLBox box;
-	HTMLAttribID aid;
-	int border;
 
 	isp->box = box = HTMLCreateBox(isp->li, isp->env);
 
-	if ((border = MLAttributeToInt(isp->ii.p, "border")) < 0) isp->border = 0;
-	else isp->border = border;
-
-	aid = HTMLAttributeToID(isp->ii.p, "align");
-	if (aid == ATTRIB_MIDDLE) box->baseline = isp->height / 2;
-	else if (aid == ATTRIB_TOP) box->baseline = 0;
-	else if (aid == ATTRIB_LEFT) HTMLSetB(box, BOX_FLOAT_LEFT);
-	else if (aid == ATTRIB_RIGHT) HTMLSetB(box, BOX_FLOAT_RIGHT);
+	if (isp->align == ATTRIB_MIDDLE) box->baseline = isp->height / 2;
+	else if (isp->align == ATTRIB_TOP) box->baseline = 0;
+	else if (isp->align == ATTRIB_LEFT) HTMLSetB(box, BOX_FLOAT_LEFT);
+	else if (isp->align == ATTRIB_RIGHT) HTMLSetB(box, BOX_FLOAT_RIGHT);
 	else box->baseline = isp->height;
 
 	box->setup = SetupInline;
@@ -145,8 +140,15 @@ void InlineResizeCallback(BowGUI wd, void *closure, unsigned int width, unsigned
 	if (isp->box == NULL) {
 		isp->width = width;
 		isp->height = height;
-		AddInline(isp);
-		InlineContinue(isp);
+		if (isp->li && isp->li->delayed > 0) {
+			AddInline(isp);
+			InlineContinue(isp);
+		} else {
+			isp->delayed = false;
+			if (isp->li && !isp->li->is_repainting) {
+				HTMLRepaintFromDOM(isp->li);
+			}
+		}
 	}
 }
 
@@ -275,18 +277,89 @@ static int ImgInit(BowSink wp, void *closure) {
 }
 
 /*
- *
- * Public functions
- *
+ * HTMLInlineToBox
  */
+HTMLBox HTMLInlineToBox(HTMLInline is) {
+	return(is->box);
+}
+
+/*
+ * HTMLInlineToInfo
+ */
+HTMLInfo HTMLInlineToInfo(HTMLInline is) {
+	return(is->li);
+}
+
+/*
+ * HTMLInlineDestroy
+ */
+void HTMLInlineDestroy(HTMLInline is) {
+}
+/*
+ * Normalize protocol-relative URLs ("https://wikimedia.org...") using li->burl's scheme.
+ */
+static char *normalize_inline_url(HTMLInfo li, char *url) {
+	if (!url)
+		return NULL;
+
+	while (*url == ' ' || *url == '\t' || *url == '\r' || *url == '\n')
+		url++;
+
+	if (url[0] == '/' && url[1] == '/') {
+		const char *scheme = "https:";
+		size_t slen = 6;
+		if (li && li->burl) {
+			const char *colon = strstr(li->burl, "://");
+			if (colon != NULL) {
+				slen = (size_t)(colon - li->burl) + 1; /* include ':' */
+				scheme = li->burl;
+			}
+		}
+		size_t ulen = strlen(url);
+		char *full = (char *)MPCGet(li->mp, slen + ulen + 1);
+		memcpy(full, scheme, slen);
+		memcpy(full + slen, url, ulen + 1);
+		return full;
+	}
+
+	return url;
+}
+
+/*
+ * Resolve image URL from src, data-src, or first entry of srcset.
+ */
+static char *extract_img_url(HTMLInfo li, MLElement p) {
+	char *url = MLFindAttribute(p, "src");
+	if (!url || !*url)
+		url = MLFindAttribute(p, "data-src");
+
+	if ((!url || !*url)) {
+		char *srcset = MLFindAttribute(p, "srcset");
+		if (srcset && *srcset) {
+			while (*srcset == ' ' || *srcset == '\t' || *srcset == '\r' || *srcset == '\n')
+				srcset++;
+			size_t len = strcspn(srcset, " \t\r\n,");
+			if (len > 0) {
+				char *first = (char *)MPCGet(li->mp, len + 1);
+				memcpy(first, srcset, len);
+				first[len] = '\0';
+				url = first;
+			}
+		}
+	}
+
+	return normalize_inline_url(li, url);
+}
+
 HTMLInline HTMLCreateInline(HTMLInfo li, HTMLEnv env, char *url,
 	HTMLInlineInfo *ii, BowRenderHooks *orh, void *rc) {
 	BowSinkHooks hooks;
 	HTMLInline isp;
 	BowRequest *wr;
-	int width, height, vspace, hspace;
+	int width, height, vspace, hspace, border;
 
-	if ((wr = RequestCreate(li->cres, url, li->burl)) == NULL) {
+	url = normalize_inline_url(li, url);
+	if (!url || (wr = RequestCreate(li->cres, url, li->burl)) == NULL) {
 		return(NULL);
 	}
 
@@ -320,8 +393,15 @@ HTMLInline HTMLCreateInline(HTMLInfo li, HTMLEnv env, char *url,
 	else isp->vspace = vspace;
 	if ((hspace = MLAttributeToInt(ii->p, "hspace")) < 0) isp->hspace = 0;
 	else isp->hspace = hspace;
+	if ((border = MLAttributeToInt(ii->p, "border")) < 0) isp->border = 0;
+	else isp->border = border;
+	isp->align = HTMLAttributeToID(ii->p, "align");
 	isp->ismap = MLFindAttribute(ii->p, "ismap") != NULL ? true : false;
-	isp->mapurl = MLFindAttribute(ii->p, "usemap");
+	{
+		char *usemap = MLFindAttribute(ii->p, "usemap");
+		isp->mapurl = usemap ? MPStrDup(li->mp, usemap) : NULL;
+	}
+	isp->ii.p = NULL;
 
 	if (isp->width == 0 || isp->height == 0) {
 		isp->delayed = true;
@@ -345,33 +425,13 @@ HTMLInline HTMLCreateInline(HTMLInfo li, HTMLEnv env, char *url,
 }
 
 /*
- * HTMLInlineToBox
- */
-HTMLBox HTMLInlineToBox(HTMLInline is) {
-	return(is->box);
-}
-
-/*
- * HTMLInlineToInfo
- */
-HTMLInfo HTMLInlineToInfo(HTMLInline is) {
-	return(is->li);
-}
-
-/*
- * HTMLInlineDestroy
- */
-void HTMLInlineDestroy(HTMLInline is) {
-}
-
-/*
  * HTMLImg
  */
 void HTMLImg(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *url;
 	HTMLInlineInfo ii;
 
-	if ((url = MLFindAttribute(p, "src")) == NULL) return;
+	if ((url = extract_img_url(li, p)) == NULL) return;
 
 	memset(&ii, 0, sizeof(HTMLInlineInfo));
 	ii.p = p;
@@ -379,19 +439,12 @@ void HTMLImg(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLCreateInline(li, env, url, &ii, NULL, NULL);
 }
 
-/*
- * HTMLImgInsert
- *
- * Always OK image insertion for now.  I suppose this is where one
- * could check for conditional image loading.  The idea here is to
- * start the download as soon as possible.
- */
 HTMLInsertStatus HTMLImgInsert(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *url;
 	BowRequest *wr;
 	BowSink wp;
 
-	if ((url = MLFindAttribute(p, "src")) == NULL) return(HTMLInsertOK);
+	if ((url = extract_img_url(li, p)) == NULL) return(HTMLInsertOK);
 
 	if ((wr = RequestCreate(li->cres, url, li->burl)) == NULL) {
 		return(HTMLInsertOK);
@@ -714,4 +767,96 @@ void HTMLCanvasIgnoreData(HTMLInfo li, HTMLEnv env, MLElement p) {
 	(void)env;
 	(void)p;
 	/* HTML5: ignore fallback content inside <canvas> when canvas is supported */
+}
+
+typedef struct {
+	Pixmap       pixmap;
+	unsigned int width;
+	unsigned int height;
+} HTMLSVGData;
+
+static void DestroyInlineSVG(HTMLInfo li, HTMLBox box) {
+	HTMLSVGData *sd = (HTMLSVGData *)box->closure;
+	if (sd && sd->pixmap != None && li && li->dpy) {
+		XFreePixmap(li->dpy, sd->pixmap);
+		sd->pixmap = None;
+	}
+}
+
+static void RenderInlineSVG(HTMLInfo li, HTMLBox box, Region r) {
+	HTMLSVGData *sd = (HTMLSVGData *)box->closure;
+	(void)r;
+	if (!sd || sd->pixmap == None || !li || !li->dpy || li->win == None)
+		return;
+
+	XCopyArea(li->dpy, sd->pixmap, li->win, li->gc,
+		0, 0, sd->width, sd->height, box->x, box->y);
+}
+
+void HTMLSvgData(HTMLInfo li, HTMLEnv env, MLElement p) {
+	char *text = NULL;
+	size_t len = 0;
+	int w = 0, h = 0;
+	unsigned char *rgba;
+
+	MLGetText(p, &text, &len);
+	if (!text || len == 0)
+		return;
+
+	char *buf = calloc(1, len + 1);
+	memcpy(buf, text, len);
+	rgba = memory_nsvg((unsigned char *)buf, (int)len, &w, &h);
+	free(buf);
+	if (!rgba || w <= 0 || h <= 0) {
+		free(rgba);
+		return;
+	}
+
+	int x, y, screen = DefaultScreen(li->dpy);
+	int depth = DefaultDepth(li->dpy, screen);
+	Visual *vis = DefaultVisual(li->dpy, screen);
+
+	XImage *xi = XCreateImage(li->dpy, vis, depth, ZPixmap, 0, NULL,
+		(unsigned int)w, (unsigned int)h, XBitmapPad(li->dpy), 0);
+	if (!xi) {
+		free(rgba);
+		return;
+	}
+	xi->data = (char *)malloc((size_t)xi->bytes_per_line * (size_t)h);
+	if (!xi->data) {
+		XDestroyImage(xi);
+		free(rgba);
+		return;
+	}
+
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			unsigned char *px = rgba + (y * w + x) * 4;
+			unsigned int a = px[3];
+			unsigned int r = (px[0] * a + 255 * (255 - a)) / 255;
+			unsigned int g = (px[1] * a + 255 * (255 - a)) / 255;
+			unsigned int b = (px[2] * a + 255 * (255 - a)) / 255;
+			XPutPixel(xi, x, y, (r << 16) | (g << 8) | b);
+		}
+	}
+	free(rgba);
+
+	Pixmap pm = XCreatePixmap(li->dpy, li->win, (unsigned int)w, (unsigned int)h, depth);
+	XPutImage(li->dpy, pm, li->gc, xi, 0, 0, 0, 0, (unsigned int)w, (unsigned int)h);
+	XDestroyImage(xi);
+
+	HTMLSVGData *sd = (HTMLSVGData *)MPCGet(li->mp, sizeof(HTMLSVGData));
+	sd->pixmap = pm;
+	sd->width = (unsigned int)w;
+	sd->height = (unsigned int)h;
+
+	HTMLBox box = HTMLCreateBox(li, env);
+	box->width = sd->width;
+	box->height = sd->height;
+	box->baseline = sd->height;
+	box->render = RenderInlineSVG;
+	box->destroy = DestroyInlineSVG;
+	box->closure = sd;
+
+	HTMLEnvAddBox(li, env, box);
 }

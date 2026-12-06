@@ -129,11 +129,12 @@ void HTMLDelayLayout(HTMLInfo li) {
  * HTMLContinueLayout
  */
 void HTMLContinueLayout(HTMLInfo li) {
-	myassert(li->delayed > 0, "Layout was not delayed.");
-
+	if (!li || li->delayed <= 0)
+		return;
 	li->delayed--;
 
-	if (li->delayed == 0) Boxify(li, li->topenv);
+	if (li->delayed == 0)
+		Boxify(li, li->topenv);
 }
 
 /*
@@ -401,6 +402,15 @@ void HTMLHandler(void *closure, MLElement p) {
 		Boxify(li, li->topenv);
 		bow_set_title(li->wc, NULL);
 	} else if (mt == ML_DATA) {
+		char *text = NULL;
+		size_t len = 0;
+		MLGetText(p, &text, &len);
+		if (text != NULL && len > 0) {
+			char *copy = (char *)MPGet(li->mp, len + 1);
+			memcpy(copy, text, len);
+			copy[len] = '\0';
+			MLSetText(p, copy, len); /* or copy into a wrapper MLElement in li->mp */
+		}
 		AddObject(li, HTML_ELEMENT, p);
 	} else if ((tag = HTMLGetTag(p)) != NULL) {
 		if (mt == ML_ENDTAG) EndTag(li, tag, p);

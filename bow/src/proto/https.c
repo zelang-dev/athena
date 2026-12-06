@@ -66,6 +66,7 @@ typedef struct {
 	char *msg[sizeof(http_messages) / sizeof(http_messages[0])];
 	size_t mlen;
 	GList passwords;       /* username/password/realm cache */
+	BowStream ios;
 	struct tls *tls;
 	struct tls_config *tls_config;
 } HTTPClass;
@@ -99,6 +100,7 @@ typedef struct {
 	char *realm;        /* used for the Auth callback */
 
 	BowStream ios;
+	struct tls *tls;
 
 	/* Information about the data received. */
 	byte *b;
@@ -329,11 +331,14 @@ static byte *HTTPRequest_Auth(HTTPInfo *hi, ssize_t *len) {
 static byte *HTTPRequest_UserAgent(HTTPInfo *hi, ssize_t *len) {
 	char *ua;
 	char *line = NULL;
-	const char *uaformat = "User-agent: %s\r\n";
+	const char *uaformat = "User-Agent: %s\r\n";
 	size_t linelen;
 
 	ua = ResourceGetString(hi->cres, "https.userAgent");
-	if (ua == NULL) return(NULL);
+	if (ua == NULL)
+		ua = ResourceGetString(hi->cres, "http.userAgent");
+	if (ua == NULL || *ua == '\0')
+		ua = "Bow/"BOW_VERSION" (https://zelang.dev/bow; support@zelang.dev)";
 
 	linelen = strlen(uaformat) + strlen(ua) + 1;
 	line = (char *)MPGet(hi->rmp, linelen);
@@ -537,14 +542,18 @@ static byte *HTTPBuildRequest(HTTPInfo *hi, ssize_t *len) {
 		else if (hi->nline == 2) line = HTTPRequest_UserAgent(hi, len);
 		else if (hi->nline == 3) line = HTTPRequest_Accept(hi, len);
 		else if (hi->nline == 4) line = HTTPRequest_AcceptLang(hi, len);
-		else if (hi->nline == 5) line = HTTPRequest_Pragma(hi, len);
-		else if (hi->nline == 6) line = HTTPRequest_Auth(hi, len);
+		else if (hi->nline == 5) {
+			const char *ae = "Accept-Encoding: identity\r\n";
+			*len = strlen(ae);
+			line = (byte *)MPStrDup(hi->rmp, ae);
+		} else if (hi->nline == 6) line = HTTPRequest_Pragma(hi, len);
+		else if (hi->nline == 7) line = HTTPRequest_Auth(hi, len);
 		/* this must be last */
-		else if (hi->nline == 7) line = HTTPRequest_Data1(hi, len);
-		else if (hi->nline == 8) {
+		else if (hi->nline == 8) line = HTTPRequest_Data1(hi, len);
+		else if (hi->nline == 9) {
 			*len = strlen("\r\n");
 			line = (byte *)MPStrDup(hi->rmp, "\r\n");
-		} else if (hi->nline == 9) line = HTTPRequest_Data2(hi, len);
+		} else if (hi->nline == 10) line = HTTPRequest_Data2(hi, len);
 		else break;
 		hi->nline++;
 	} while (line == NULL && *len != -1);
@@ -907,12 +916,14 @@ static void HTTPSDestroy(void *closure) {
  */
 static void HTTPSDestroyInfo(HTTPInfo *hi) {
 	HTTPSCancel(&hi);
+	if (hi->tls != NULL) {
+		tls_free_ex(hi->tls);
+		hi->tls = NULL;
+	}
 	if (hi->rmp != NULL) MPDestroy(hi->rmp);
 	if (hi->b != NULL) free(hi->b);
 	if (hi->mh != NULL) MIMEDestroyHeader(hi->mh);
 	MPDestroy(hi->mp);
-
-	return;
 }
 
 /*
@@ -950,9 +961,10 @@ static int HTTPCreateInfo(HTTPInfo **hip, BowSource ws, BowRequest *wr,
 
 	snprintf(hi->msgbuf, sizeof(hi->msgbuf), "%s %s", hc->msg[HM_OPEN], hostname);
 	SourceSendMessage(hi->ws, hi->msgbuf);
-	if (!hc->tls) {
-		if ((hc->tls_config = tls_config_new()) == NULL){
+	if (!hc->tls_config) {
+		if ((hc->tls_config = tls_config_new()) == NULL) {
 			fprintf(stderr, "`tls_config_new` failed\n");
+			HTTPSDestroyInfo(hi);
 			return(-1);
 		}
 
@@ -960,6 +972,8 @@ static int HTTPCreateInfo(HTTPInfo **hip, BowSource ws, BowRequest *wr,
 			fprintf(stderr, "`tls_config_set_ciphers` failed: %s\n",
 				tls_config_error(hc->tls_config));
 			tls_config_free(hc->tls_config);
+			hc->tls_config = NULL;
+			HTTPSDestroyInfo(hi);
 			return(-1);
 		}
 
@@ -968,36 +982,34 @@ static int HTTPCreateInfo(HTTPInfo **hip, BowSource ws, BowRequest *wr,
 			fprintf(stderr, "`tls_config_set_ca_file` failed: %s\n",
 				tls_config_error(hc->tls_config));
 			tls_config_free(hc->tls_config);
+			hc->tls_config = NULL;
+			HTTPSDestroyInfo(hi);
 			return(-1);
 		}
-
-		hc->tls = tls_client();
-		if (!hc->tls) {
-			fprintf(stderr, "`tls_client` failed: %s\n",
-				tls_config_error(hc->tls_config));
-			tls_config_free(hc->tls_config);
-			return(-1);
-		}
-	} else {
-		tls_reset(hc->tls);
 	}
 
-	if (tls_configure(hc->tls, hc->tls_config) != 0) {
-		fprintf(stderr, "`tls_configure` failed: %s\n", tls_error(hc->tls));
-		tls_config_free(hc->tls_config);
-		tls_free_ex(hc->tls);
-		hc->tls_config = NULL;
-		hc->tls = NULL;
+	hi->tls = tls_client();
+	if (!hi->tls) {
+		fprintf(stderr, "`tls_client` failed: %s\n",
+			tls_config_error(hc->tls_config));
+		HTTPSDestroyInfo(hi);
+		return(-1);
+	}
+
+	if (tls_configure(hi->tls, hc->tls_config) != 0) {
+		fprintf(stderr, "`tls_configure` failed: %s\n", tls_error(hi->tls));
+		HTTPSDestroyInfo(hi);
 		return(-1);
 	}
 
 	hi->cres->tls_fd = tls_create_socket(hostname, port == 0 ? 443 : port);
 	if (hi->cres->tls_fd == -1) {
 		perror("`tls_create_socket` failed");
+		HTTPSDestroyInfo(hi);
 		return(-1);
 	}
 
-	hi->cres->tls = hc->tls;
+	hi->cres->tls = hi->tls;
 	hi->ios = StreamCreateTLS(hi->cres, hostname);
 	if (hi->ios == NULL) {
 		HTTPSDestroyInfo(hi);
@@ -1055,10 +1067,10 @@ static void HTTPSCancel(void *closure) {
  */
 static void HTTPSClassDestroy(void *closure) {
 	HTTPClass *hc = (HTTPClass *)closure;
-	tls_config_free(hc->tls_config);
-	tls_free_ex(hc->tls);
-	hc->tls_config = NULL;
-	hc->tls = NULL;
+	if (hc->tls_config != NULL) {
+		tls_config_free(hc->tls_config);
+		hc->tls_config = NULL;
+	}
 	MPDestroy(hc->mp);
 }
 

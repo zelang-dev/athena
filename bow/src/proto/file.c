@@ -1,22 +1,7 @@
 /*
  * file.c
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
+
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -372,8 +357,32 @@ static void *FileInit(BowSource ws, BowRequest *wr, void *class_closure) {
 		rname = "file.readfile";
 		drname = "Read %d bytes from %s";
 		func = FileRead;
-		if ((content = BowExt2Content(fi->cres, tpath)) == NULL) {
-			content = "text/plain";
+		content = BowExt2Content(fi->cres, tpath);
+		if (!content || strcasecmp(content, "text/plain") == 0 ||
+			strcasecmp(content, "application/octet-stream") == 0) {
+			const char *ext = strrchr(tpath, '.');
+			if (ext != NULL) {
+				if (strcasecmp(ext, ".png") == 0)
+					content = "image/png";
+				else if (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0)
+					content = "image/jpeg";
+				else if (strcasecmp(ext, ".gif") == 0)
+					content = "image/gif";
+				else if (strcasecmp(ext, ".svg") == 0)
+					content = "image/svg+xml";
+				else if (strcasecmp(ext, ".webp") == 0)
+					content = "image/webp";
+				else if (strcasecmp(ext, ".avif") == 0)
+					content = "image/avif";
+				else if (strcasecmp(ext, ".tif") == 0 || strcasecmp(ext, ".tiff") == 0)
+					content = "image/tiff";
+				else if (strcasecmp(ext, ".bmp") == 0)
+					content = "image/bmp";
+				else if (strcasecmp(ext, ".css") == 0)
+					content = "text/css";
+				else if (strcasecmp(ext, ".html") == 0 || strcasecmp(ext, ".htm") == 0)
+					content = "text/html";
+			}
 		}
 	}
 

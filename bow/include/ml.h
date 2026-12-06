@@ -54,6 +54,7 @@ void MLDestroy _ArgProto((MLState));
 char *MLFindAttribute(MLElement, char *);
 char *MLTagName(MLElement);
 void MLGetText(MLElement, char **, size_t *);
+void MLSetText(MLElement p, char *text, size_t len);
 MLElementType MLGetType(MLElement);
 int MLAttributeToInt(MLElement, char *);
 
