@@ -171,6 +171,7 @@ void TextFieldSetInsertionPosition P_((Widget aw, int pos));
 void TextFieldSetSelection P_((Widget aw, int start, int end, Time time));
 void TextFieldSetString P_((Widget aw, char *str));
 void TextFieldAutoFocus P_((Widget aw));
+char *TextFieldGetSelectionString(Widget aw);
 
 #undef P_
 

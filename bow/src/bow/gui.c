@@ -37,6 +37,31 @@ static void GUIMotion(Widget, void *, int, int, int);
 static void GUISelect(Widget, void *, int, int, int);
 
 /*
+ * GUIGetTextRange: delegates coordinate range / select-all text extraction to BowRender.
+ */
+static char *GUIGetTextRange(Widget w, void *closure,
+	int x1, int y1, int x2, int y2, Boolean select_all) {
+	BowGUI wd = (BowGUI)closure;
+	(void)w;
+	if (wd != NULL && wd->wn != NULL) {
+		return RenderGetTextRange(wd->wn, x1, y1, x2, y2, select_all);
+	}
+	return NULL;
+}
+
+/*
+ * GUIPasteText: forwards pasted clipboard text into the active BowRender (focused input/textarea).
+ */
+static void GUIPasteText(Widget w, void *closure, const char *text) {
+	BowGUI wd = (BowGUI)closure;
+	(void)w;
+
+	if (wd != NULL && wd->wn != NULL && text != NULL) {
+		RenderPasteText(wd->wn, text);
+	}
+}
+
+/*
  * Helper: query visible viewport clip size when embedded inside an outer Viewport
  */
 static void GetVisibleViewportSize(BowGUI wd, unsigned int *width, unsigned int *height) {
@@ -187,6 +212,8 @@ BowGUI GUICreateToplevel(BowContext wc, Widget parent,
 	WWWSetSelectCallback(wd->www, GUISelect, wd);
 	WWWSetMotionCallback(wd->www, GUIMotion, wd);
 	WWWSetExposeCallback(wd->www, GUIExpose, wd);
+	WWWSetGetTextCallback(wd->www, GUIGetTextRange, wd);
+	WWWSetPasteCallback(wd->www, GUIPasteText, wd);
 
 	return(wd);
 }

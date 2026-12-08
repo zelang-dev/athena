@@ -186,6 +186,20 @@ void RenderMotion(BowRender wn, int x, int y) {
 	}
 }
 
+char *RenderGetTextRange(BowRender wn, int x1, int y1, int x2, int y2, bool select_all) {
+	if (wn != NULL && wn->rh.get_text_range != NULL) {
+		return (wn->rh.get_text_range)(wn->rc, x1, y1, x2, y2, select_all);
+	}
+	return NULL;
+}
+
+void RenderPasteText(BowRender wn, const char *text) {
+	if (wn != NULL && wn->rh.paste_text != NULL) {
+		(wn->rh.paste_text)(wn->rc, text);
+	}
+}
+
+
 /*
  * RenderToResources
  */

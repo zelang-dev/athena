@@ -1,21 +1,5 @@
 /*
  * BowRender.h
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 #ifndef __BOWRENDER_H__
 #define __BOWRENDER_H__ 1
@@ -34,41 +18,43 @@ typedef struct
 {
   char *content;
   void *class_context;
-  void *(*init) _ArgProto((BowRender, void *, void *));
-  void (*add) _ArgProto((void *));
-  void (*end) _ArgProto((void *));
-  void (*destroy) _ArgProto((void *));
-  void (*cancel) _ArgProto((void *));
-  void *(*getstate) _ArgProto((void *));
-  void (*class_destroy) _ArgProto((void *));
-  byte *(*query) _ArgProto((void *, char *));
-  int (*search) _ArgProto((void *, char *, int));
-  bool (*select) _ArgProto((void *, int, int, char *));
-  bool (*motion) _ArgProto((void *, int, int));
-  bool (*expose) _ArgProto((void *, int, int, unsigned int, unsigned int));
+  void *(*init)(BowRender, void *, void *);
+  void (*add)(void *);
+  void (*end)(void *);
+  void (*destroy)(void *);
+  void (*cancel)(void *);
+  void *(*getstate)(void *);
+  void (*class_destroy)(void *);
+  byte *(*query)(void *, char *);
+  int (*search)(void *, char *, int);
+  bool (*select)(void *, int, int, char *);
+  bool (*motion)(void *, int, int);
+  bool (*expose)(void *, int, int, unsigned int, unsigned int);
+  char *(*get_text_range)(void *closure, int x1, int y1, int x2, int y2, bool select_all);
+  void (*paste_text)(void *closure, const char *text);
 } BowRenderHooks;
 
 /*
  * render.c
  */
 
-typedef void (*BowRenderActionProc) _ArgProto((void *, BowRender,
+typedef void (*BowRenderActionProc)(void *, BowRender,
 						   BowRequest *,
-						   char *));
+						   char *);
 
 /* Called by the render user/caller */
-BowRender RenderCreate _ArgProto((BowContext,
+BowRender RenderCreate(BowContext,
 				      BowGUI, BowSink,
 				      BowRenderHooks *,
 				      BowRenderHooks *,
 				      void *, void *,
 				      BowRenderActionProc,
-				      void *));
-void RenderAdd _ArgProto((BowRender));
-void RenderEnd _ArgProto((BowRender));
-void RenderDestroy _ArgProto((BowRender));
-void RenderCancel _ArgProto((BowRender));
-char *RenderQuery _ArgProto((BowRender, char *));
+				      void *);
+void RenderAdd(BowRender);
+void RenderEnd(BowRender);
+void RenderDestroy(BowRender);
+void RenderCancel(BowRender);
+char *RenderQuery(BowRender, char *);
 
 /*
  * Returns -1 for not found
@@ -78,25 +64,26 @@ char *RenderQuery _ArgProto((BowRender, char *));
  * third argument 0 for continue search
  * third argument 1 for start search from beginning
  */
-int RenderSearch _ArgProto((BowRender, char *, int));
-void RenderSelect _ArgProto((BowRender, int, int, char *));
-void RenderMotion _ArgProto((BowRender, int, int));
-void RenderExpose _ArgProto((BowRender, int, int,
-			     unsigned int, unsigned int));
+int RenderSearch(BowRender, char *, int);
+void RenderSelect(BowRender, int, int, char *);
+void RenderMotion(BowRender, int, int);
+void RenderExpose(BowRender, int, int, unsigned int, unsigned int);
+char *RenderGetTextRange(BowRender, int, int, int, int, bool);
+void RenderPasteText(BowRender, const char *);
 
-void *RenderGetState _ArgProto((BowRender));
+void *RenderGetState(BowRender);
 
-BowGUI RenderToGUI _ArgProto((BowRender));
-BowSink RenderToSink _ArgProto((BowRender));
-BowContext RenderToContext _ArgProto((BowRender));
+BowGUI RenderToGUI(BowRender);
+BowSink RenderToSink(BowRender);
+BowContext RenderToContext(BowRender);
 
-void RenderSendMessage _ArgProto((BowRender, char *));
+void RenderSendMessage(BowRender, char *);
 
-void RenderAction _ArgProto((BowRender, BowRequest *, char *));
+void RenderAction(BowRender, BowRequest *, char *);
 
-int RenderAddHooks _ArgProto((BowResources, BowRenderHooks *));
-BowRenderHooks *RenderGetHooks _ArgProto((BowResources, char *));
+int RenderAddHooks(BowResources, BowRenderHooks *);
+BowRenderHooks *RenderGetHooks(BowResources, char *);
 
-BowResources RenderToResources _ArgProto((BowRender));
+BowResources RenderToResources(BowRender);
 
 #endif

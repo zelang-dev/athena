@@ -774,7 +774,6 @@ void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev) {
 		int mx = ev->xbutton.x, my = ev->xbutton.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
 		if (target && gl_ctx.ctx) {
-			trace;
 			dispatch_mouse_event(gl_ctx.ctx, target, "mousedown", mx, my, ev->xbutton.button);
 			if (ev->xbutton.button == Button3)
 				dispatch_mouse_event(gl_ctx.ctx, target, "contextmenu", mx, my, ev->xbutton.button);

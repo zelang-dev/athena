@@ -746,7 +746,8 @@ InsertChar(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 #define INSERTCHARBUFSIZ 32
 	char buf[INSERTCHARBUFSIZ];
 
-	if (!w->text.Editable)
+	if ((((XKeyEvent *)event)->state & (ControlMask | Mod1Mask))
+		|| !w->text.Editable)
 		return;
 
 	len = XLookupString((XKeyEvent *)event, buf, sizeof(buf), NULL, NULL);
@@ -1049,7 +1050,7 @@ ConvertSelection(Widget aw, Atom *selection, Atom *target, Atom *type,
 		memmove((char *)targetP, (char *)std_targets, sizeof(Atom) * std_length);
 		XtFree((char *)std_targets);
 		*type = XA_ATOM;
-		*format = sizeof(Atom) * 8;
+		*format = 32;
 		return True;
 	} else if (*target == XA_STRING) {
 		*length = (long)w->text.SelectionLen;
@@ -1314,7 +1315,7 @@ static void
 DrawTextReposition(TextFieldWidget w) {
 	int xsrc, xdest, width, start, end;
 
-	if (!w->text.Echo)
+	if (!XtIsRealized((Widget)w) || w->core.height == 0 || !w->text.Echo)
 		return;
 
 	if (w->text.XOffset < w->text.OldXOffset) {
@@ -1358,7 +1359,7 @@ DrawTextWithCopyArea(TextFieldWidget w) {
 	int x, insert_width;
 	int xsrc, xdest, width;
 
-	if (!w->text.Echo)
+	if (!XtIsRealized((Widget)w) || w->core.height == 0 || !w->text.Echo)
 		return;
 
 	x = w->text.XOffset;
@@ -1426,7 +1427,7 @@ DrawTextWithCopyArea(TextFieldWidget w) {
 
 static void
 DrawAllText(TextFieldWidget w) {
-	if (!w->text.Echo)
+	if (!XtIsRealized((Widget)w) || w->core.height == 0 || !w->text.Echo)
 		return;
 
 	DrawTextRange(w, 0, w->text.TextLen);
@@ -1712,4 +1713,23 @@ void TextFieldAutoFocus(Widget aw) {
 	XtAddCallback(aw, XtNgainPrimaryCallback, gain_editable_field, NULL);
 	XtAddCallback(aw, XtNlosingFocusCallback, lose_editable_field, NULL);
 	XtAddCallback(aw, XtNlosePrimaryCallback, lose_editable_field, NULL);
+}
+
+char *TextFieldGetSelectionString(Widget aw) {
+	TextFieldWidget w = (TextFieldWidget)aw;
+	char *ret;
+	int len;
+
+	if (!XtIsTextField(aw))
+		return NULL;
+
+	if (w->text.HighlightStart >= 0 && w->text.HighlightEnd > w->text.HighlightStart) {
+		len = w->text.HighlightEnd - w->text.HighlightStart;
+		ret = XtMalloc(len + 1);
+		strncpy(ret, &w->text.Text[w->text.HighlightStart], len);
+		ret[len] = '\0';
+		return ret;
+	}
+
+	return NULL;
 }

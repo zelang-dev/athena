@@ -7,6 +7,7 @@
 #include <athena.h>
 
 #include "html.h"
+#include "WWW.h"
 
 typedef struct InputStateP InputState;
 typedef struct FormStateP FormState;
@@ -882,6 +883,31 @@ static void DestroyInput(HTMLInfo li, HTMLBox box) {
 static void CreateHidden(FormState *fs, HTMLEnv env, MLElement p) {
 	CreateInputState(fs, p, INPUT_HIDDEN);
 }
+static void InputFocusEH(Widget w, XtPointer closure, XEvent *event, Boolean *cont) {
+	InputState *ci = (InputState *)closure;
+	(void)event;
+	(void)cont;
+
+	if (ci != NULL && ci->fs != NULL && ci->fs->li != NULL) {
+		ci->fs->li->focused_input = w;
+		ci->fs->li->focused_is_textarea = (ci->id == INPUT_TEXTAREA);
+	}
+}
+
+static void InputPasteAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	Widget parent = XtParent(w);
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	/* Parent of form inputs is WWW's child widget; WWW is XtParent(XtParent(parent)) */
+	if (parent != NULL && XtParent(parent) != NULL && XtParent(XtParent(parent)) != NULL) {
+		Widget www = XtParent(XtParent(parent));
+		if (XtClass(www) == wwwWidgetClass) {
+			WWWRequestPaste(www);
+		}
+	}
+}
 
 /*
  * CreateText
@@ -940,9 +966,15 @@ static void CreateText(FormState *fs, HTMLEnv env, MLElement p, InputType type) 
 	ci = CreateInputState(fs, p, type);
 	box = CreateInputBox(fs->li, env, ci, width, height);
 	ci->w = w;
-	if (sensitive)
+	if (sensitive) {
 		TextFieldAutoFocus(w);
+		fs->li->focused_input = w;
+		fs->li->focused_is_textarea = false;
+	}
+
+	ats_clipboard_bind(w);
 }
+
 /*
  * CreateCheckbox
  */
@@ -1226,6 +1258,12 @@ void HTMLTextareaEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	ci = CreateInputState(fs, elem, INPUT_TEXTAREA);
 	box = CreateInputBox(fs->li, env, ci, width, height);
 	ci->w = w;
+	if (sensitive) {
+		li->focused_input = w;
+		li->focused_is_textarea = true;
+	}
+
+	ats_clipboard_bind(w);
 }
 
 /*
@@ -1424,4 +1462,34 @@ void CreateImage(FormState *fs, HTMLEnv env, MLElement p) {
 	orh.select = FormImageSelectCallback;
 	orh.motion = FormImageMotionCallback;
 	ci->img = HTMLCreateInline(fs->li, env, url, &ii, &orh, ci);
+}
+
+void HTMLPasteText(void *closure, const char *text) {
+	HTMLInfo li = (HTMLInfo)closure;
+
+	if (!li || !text || !*text || li->focused_input == NULL)
+		return;
+
+	if (li->focused_is_textarea) {
+		XawTextBlock blk;
+		XawTextPosition pos = XawTextGetInsertionPoint(li->focused_input);
+		blk.firstPos = 0;
+		blk.length = (int)strlen(text);
+		blk.ptr = (char *)text;
+		blk.format = FMT8BIT;
+		XawTextReplace(li->focused_input, pos, pos, &blk);
+		XawTextSetInsertionPoint(li->focused_input, pos + blk.length);
+	} else {
+		char *cur = TextFieldGetString(li->focused_input);
+		size_t clen = cur ? strlen(cur) : 0;
+		size_t tlen = strlen(text);
+		char *joined = (char *)malloc(clen + tlen + 1);
+		if (!joined)
+			return;
+		if (clen > 0)
+			memcpy(joined, cur, clen);
+		memcpy(joined + clen, text, tlen + 1);
+		TextFieldSetString(li->focused_input, joined);
+		free(joined);
+	}
 }

@@ -620,7 +620,10 @@ struct ats_info_s {
 	Colormap cmap;
 	Window win, root;
 	Pixmap icon_pixmap, icon_mask;
-	Atom clipboardAtom, primaryAtom, utf8Atom, saveAtom;
+	Atom clipboardAtom, primaryAtom, utf8Atom, saveAtom, targetsAtom, clipboardMgrAtom;
+	char *clipboard_buf;
+	char *primary_buf;
+	Widget paste_target;
 	Atom exited, code, wmDeleteMessage, dragdrop[MAX_DRAGDROPS + 1];
 	XEvent xev;
 	Widget topLevel, statusLine, grid, tooltip, autohide;
@@ -655,6 +658,7 @@ C_API void ats_active(ats_t *ui);
 C_API void ats_destroy(ats_t *ui);
 C_API void ats_cancel(ats_wnd self);
 C_API void ats_callback_set(ats_wnd on, _platform_cb action, void *with);
+C_API void ats_clipboard_bind(ats_wnd w);
 
 C_API ats_wnd ats_field_set(ats_t *ui, ats_wnd on, ats_wnd alignto, char *initial, int x, int y, int width,
 	field_types kind, _platform_cb activate);

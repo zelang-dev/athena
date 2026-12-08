@@ -256,10 +256,16 @@ struct HTMLInfoP
   GList       selectors;            /* CSS selector list */
   GList       oldselectors;         /* old CSS selector list */
   GList       endstack;             /* pending end tags */
+  GList 	  textboxes;
 
   GList       alist;                /* anchor box list */
   BowTimeOut  sto;              	/* select timeout */
   HTMLAnchor  sa;                   /* selected anchor */
+
+  Widget focused_input;
+  bool focused_is_textarea;
+  bool has_selection;
+  int sel_x1, sel_y1, sel_x2, sel_y2;
 
   int         delayed;
   char        *url;                 /* original URL */
@@ -325,6 +331,7 @@ void HTMLStringSpacify(char *, size_t);
 void HTMLAddLineBreak(HTMLInfo, HTMLEnv);
 void HTMLAddBlankLine(HTMLInfo, HTMLEnv);
 HTMLFlowAlign HTMLResolveAlignment(HTMLInfo, HTMLEnv, MLElement, HTMLFlowAlign);
+char *HTMLGetTextRange(void *closure, int x1, int y1, int x2, int y2, bool select_all);
 
 /*
  * layout.c
@@ -425,6 +432,7 @@ void HTMLProgressBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLProgressEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLMeterBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLMeterEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLPasteText(void *closure, const char *text);
 
 /*
  * inline.c

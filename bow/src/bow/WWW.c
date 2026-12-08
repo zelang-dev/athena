@@ -18,6 +18,14 @@
 /* Guard flag to suppress WWWResize when expanding document size inside Viewport */
 static Boolean in_draw_size = False;
 
+static void WWWPressAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWDragAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWReleaseAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWCopyAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWPasteAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWPastePrimaryAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWSelectAllAction(Widget, XEvent *, String *, Cardinal *);
+
 /*
  * Action prototypes
  */
@@ -34,11 +42,19 @@ static void WWWScrollLeftAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWScrollRightAction(Widget, XEvent *, String *, Cardinal *);
 
 static char defaultTranslations[] =
-"<Btn1Up>:      select() \n\
- <Btn2Up>:      select() \n\
- <Btn3Up>:      select() \n\
- <Expose>:      expose() \n\
- <Motion>:      motion() \n\
+"<Btn1Down>:     press() \n\
+ <Btn1Motion>:   drag() \n\
+ <Btn1Up>:       release() \n\
+ <Btn2Up>:       paste_primary() \n\
+ <Btn3Up>:       select() \n\
+ <Expose>:       expose() \n\
+ <Motion>:       motion() \n\
+ Ctrl<Key>c:     copy() \n\
+ Ctrl<Key>C:     copy() \n\
+ Ctrl<Key>v:     paste() \n\
+ Ctrl<Key>V:     paste() \n\
+ Ctrl<Key>a:     select_all() \n\
+ Ctrl<Key>A:     select_all() \n\
  :<Key>BackSpace: page_up()\n\
  :<Key>Page_Up: page_up()\n\
  :<Key>KP_Page_Up: page_up()\n\
@@ -67,17 +83,24 @@ static char defaultTranslations[] =
 
 static XtActionsRec actionsList[] =
 {
-  {"expose", WWWExposeAction},
-  {"select", WWWSelectAction},
-  {"motion", WWWMotionAction},
-  {"page_up",    WWWPageUpAction},
-  {"page_down",  WWWPageDownAction},
-  {"page_left",  WWWPageLeftAction},
-  {"page_right", WWWPageRightAction},
-  {"scroll_up",    WWWScrollUpAction},
-  {"scroll_down",  WWWScrollDownAction},
-  {"scroll_left",  WWWScrollLeftAction},
-  {"scroll_right", WWWScrollRightAction},
+  {"expose",        WWWExposeAction},
+  {"press",         WWWPressAction},
+  {"drag",          WWWDragAction},
+  {"release",       WWWReleaseAction},
+  {"select",        WWWSelectAction},
+  {"motion",        WWWMotionAction},
+  {"copy",          WWWCopyAction},
+  {"paste",         WWWPasteAction},
+  {"paste_primary", WWWPastePrimaryAction},
+  {"select_all",    WWWSelectAllAction},
+  {"page_up",       WWWPageUpAction},
+  {"page_down",     WWWPageDownAction},
+  {"page_left",     WWWPageLeftAction},
+  {"page_right",    WWWPageRightAction},
+  {"scroll_up",     WWWScrollUpAction},
+  {"scroll_down",   WWWScrollDownAction},
+  {"scroll_left",   WWWScrollLeftAction},
+  {"scroll_right",  WWWScrollRightAction},
 };
 
 #define offset(field) XtOffsetOf(WWWRec, www.field)
@@ -125,8 +148,8 @@ WWWClassRec wwwClassRec =
 		/* initialize         */    WWWInitialize,
 		/* initialize_hook    */    NULL,
 		/* realize            */    WWWRealize,
-		/* actions            */    actionsList,
-		/* num_actions        */    XtNumber(actionsList),
+		/* actions            */    NULL,
+		/* num_actions        */    0,
 		/* resources          */    resources,
 		/* num_resources      */    XtNumber(resources),
 		/* xrm_class          */    NULLQUARK,
@@ -357,6 +380,19 @@ static void WWWInitialize(Widget r, Widget n, ArgList args, Cardinal *count) {
 	new->www.expose_callback = NULL;
 	new->www.expose_closure = NULL;
 
+	new->www.selecting = False;
+	new->www.has_selection = False;
+	new->www.sel_start_x = 0;
+	new->www.sel_start_y = 0;
+	new->www.sel_end_x = 0;
+	new->www.sel_end_y = 0;
+	new->www.selected_text = NULL;
+	new->www.clipboard_atom = XInternAtom(XtDisplay(n), "CLIPBOARD", False);
+	new->www.get_text_callback = NULL;
+	new->www.get_text_closure = NULL;
+	new->www.paste_callback = NULL;
+	new->www.paste_closure = NULL;
+
 	/*
 	 * Keep internal scrollbars unmapped so the enclosing Xaw95 Viewport
 	 * exclusively owns and renders the scrollbars on the right/bottom.
@@ -399,8 +435,14 @@ static void WWWInitialize(Widget r, Widget n, ArgList args, Cardinal *count) {
 		NULL);
 	XtManageChild(new->www.child);
 
-	XtAugmentTranslations(new->www.child,
-		XtParseTranslationTable(defaultTranslations));
+	static Boolean actions_added = False;
+	if (!actions_added) {
+		XtAppAddActions(XtWidgetToApplicationContext(n),
+			actionsList, XtNumber(actionsList));
+		actions_added = True;
+	}
+
+	XtAugmentTranslations(new->www.child, XtParseTranslationTable(defaultTranslations));
 }
 
 /*
@@ -703,4 +745,259 @@ static void WWWScrollRightAction(Widget w, XEvent *xe, String *params, Cardinal 
 	}
 
 	WWWMoveChild((Widget)rw, rw->www.child->core.x - 10, rw->www.child->core.y);
+}
+
+static void WWWSelectAllAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	if (rw->www.get_text_callback != NULL) {
+		char *txt = (rw->www.get_text_callback)((Widget)rw, rw->www.get_text_closure,
+			0, 0, (int)rw->www.child->core.width, (int)rw->www.child->core.height, True);
+		WWWSetSelectedText((Widget)rw, txt);
+		free(txt);
+	}
+}
+
+static Boolean WWWConvertSelection(Widget w, Atom *selection, Atom *target,
+	Atom *type_return, XtPointer *value_return,
+	unsigned long *length_return, int *format_return) {
+	WWWWidget rw = (WWWWidget)w;
+	Display *dpy = XtDisplay(w);
+	Atom targets_atom = XInternAtom(dpy, "TARGETS", False);
+	Atom utf8_atom = XInternAtom(dpy, "UTF8_STRING", False);
+	Atom text_atom = XInternAtom(dpy, "TEXT", False);
+	Atom compound_atom = XInternAtom(dpy, "COMPOUND_TEXT", False);
+
+	if (!rw->www.selected_text || rw->www.selected_text[0] == '\0')
+		return False;
+
+	if (*target == targets_atom) {
+		Atom *targets = (Atom *)XtMalloc(sizeof(Atom) * 5);
+		targets[0] = targets_atom;
+		targets[1] = utf8_atom;
+		targets[2] = XA_STRING;
+		targets[3] = text_atom;
+		targets[4] = compound_atom;
+
+		*type_return = XA_ATOM;
+		*value_return = (XtPointer)targets;
+		*length_return = 5;
+		*format_return = 32;
+		return True;
+	}
+
+	if (*target == utf8_atom || *target == XA_STRING ||
+		*target == text_atom || *target == compound_atom) {
+		size_t len = strlen(rw->www.selected_text);
+		char *buf = (char *)XtMalloc(len + 1);
+		memcpy(buf, rw->www.selected_text, len + 1);
+
+		*type_return = (*target == utf8_atom) ? utf8_atom : XA_STRING;
+		*value_return = (XtPointer)buf;
+		*length_return = (unsigned long)len;
+		*format_return = 8;
+		return True;
+	}
+
+	return False;
+}
+
+static void WWWLoseSelection(Widget w, Atom *selection) {
+	WWWWidget rw = (WWWWidget)w;
+	if (*selection == XA_PRIMARY) {
+		rw->www.has_selection = False;
+		if (rw->www.expose_callback != NULL) {
+			(rw->www.expose_callback)(rw->www.child, rw->www.expose_closure,
+				0, 0, rw->www.child->core.width, rw->www.child->core.height);
+		}
+	}
+}
+
+void WWWSetSelectedText(Widget w, const char *text) {
+	WWWWidget rw = (WWWWidget)w;
+
+	if (rw->www.selected_text != NULL) {
+		XtFree(rw->www.selected_text);
+		rw->www.selected_text = NULL;
+	}
+
+	if (text != NULL && *text != '\0') {
+		rw->www.selected_text = XtNewString(text);
+		rw->www.has_selection = True;
+	} else {
+		rw->www.has_selection = False;
+	}
+}
+
+char *WWWGetSelectedText(Widget w) {
+	WWWWidget rw = (WWWWidget)w;
+	return rw->www.selected_text;
+}
+
+void WWWCopySelection(Widget w) {
+	WWWWidget rw = (WWWWidget)w;
+	Display *dpy = XtDisplay(w);
+	Time ts = XtLastTimestampProcessed(dpy);
+
+	if (rw->www.clipboard_atom == None)
+		rw->www.clipboard_atom = XInternAtom(dpy, "CLIPBOARD", False);
+
+	if (rw->www.selected_text == NULL || rw->www.selected_text[0] == '\0')
+		return;
+
+	if (ts == 0) ts = CurrentTime;
+
+	XtOwnSelection(w, XA_PRIMARY, ts, WWWConvertSelection, WWWLoseSelection, NULL);
+	XtOwnSelection(w, rw->www.clipboard_atom, ts, WWWConvertSelection, NULL, NULL);
+}
+
+static void WWWReceiveSelection(Widget w, XtPointer client_data, Atom *selection,
+	Atom *type, XtPointer value, unsigned long *length, int *format) {
+	WWWWidget rw = (WWWWidget)w;
+	(void)client_data;
+	(void)selection;
+	(void)format;
+
+	if (value == NULL || *type == XT_CONVERT_FAIL || *length == 0) {
+		if (value != NULL)
+			XtFree((char *)value);
+		return;
+	}
+
+	char *pasted = (char *)XtMalloc(*length + 1);
+	memcpy(pasted, value, *length);
+	pasted[*length] = '\0';
+	XtFree((char *)value);
+
+	if (rw->www.paste_callback != NULL) {
+		(rw->www.paste_callback)(w, rw->www.paste_closure, pasted);
+	}
+
+	XtFree(pasted);
+}
+
+static void WWWRequestSelectionFrom(Widget w, Atom selection) {
+	Display *dpy = XtDisplay(w);
+	Time ts = XtLastTimestampProcessed(dpy);
+	Atom utf8_atom = XInternAtom(dpy, "UTF8_STRING", False);
+	if (ts == 0) ts = CurrentTime;
+	XtGetSelectionValue(w, selection, utf8_atom, WWWReceiveSelection, NULL, ts);
+}
+
+void WWWRequestPaste(Widget w) {
+	WWWWidget rw = (WWWWidget)w;
+	Display *dpy = XtDisplay(w);
+
+	if (rw->www.clipboard_atom == None)
+		rw->www.clipboard_atom = XInternAtom(dpy, "CLIPBOARD", False);
+
+	WWWRequestSelectionFrom(w, rw->www.clipboard_atom);
+}
+
+static void WWWPressAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	(void)params;
+	(void)num_params;
+
+	XtSetKeyboardFocus(XtParent((Widget)rw), w);
+
+	rw->www.selecting = True;
+	rw->www.sel_start_x = xe->xbutton.x;
+	rw->www.sel_start_y = xe->xbutton.y;
+	rw->www.sel_end_x = xe->xbutton.x;
+	rw->www.sel_end_y = xe->xbutton.y;
+}
+
+static void WWWDragAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	(void)params;
+	(void)num_params;
+
+	if (!rw->www.selecting)
+		return;
+
+	rw->www.sel_end_x = xe->xmotion.x;
+	rw->www.sel_end_y = xe->xmotion.y;
+
+	if (rw->www.get_text_callback != NULL) {
+		char *txt = (rw->www.get_text_callback)((Widget)rw, rw->www.get_text_closure,
+			rw->www.sel_start_x, rw->www.sel_start_y,
+			rw->www.sel_end_x, rw->www.sel_end_y, False);
+		WWWSetSelectedText((Widget)rw, txt);
+		free(txt);
+	}
+}
+
+static void WWWReleaseAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	int dx = xe->xbutton.x - rw->www.sel_start_x;
+	int dy = xe->xbutton.y - rw->www.sel_start_y;
+	Boolean was_drag = rw->www.selecting && (dx * dx + dy * dy > 9);
+
+	rw->www.selecting = False;
+	rw->www.sel_end_x = xe->xbutton.x;
+	rw->www.sel_end_y = xe->xbutton.y;
+
+	if (was_drag) {
+		if (rw->www.get_text_callback != NULL) {
+			char *txt = (rw->www.get_text_callback)((Widget)rw, rw->www.get_text_closure,
+				rw->www.sel_start_x, rw->www.sel_start_y,
+				rw->www.sel_end_x, rw->www.sel_end_y, False);
+			WWWSetSelectedText((Widget)rw, txt);
+			free(txt);
+		}
+		return;
+	}
+
+	/* Single click without drag -> clear highlight and activate link/element */
+	WWWSetSelectedText((Widget)rw, NULL);
+	if (rw->www.get_text_callback != NULL) {
+		free((rw->www.get_text_callback)((Widget)rw, rw->www.get_text_closure,
+			0, 0, 0, 0, False));
+	}
+	WWWSelectAction(w, xe, params, num_params);
+
+}
+
+static void WWWCopyAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	WWWCopySelection((Widget)rw);
+}
+
+static void WWWPasteAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	WWWRequestPaste((Widget)rw);
+}
+
+static void WWWPastePrimaryAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	WWWRequestSelectionFrom((Widget)rw, XA_PRIMARY);
+}
+
+void WWWSetGetTextCallback(Widget w,
+	char *(*callback)(Widget, void *, int, int, int, int, Boolean), void *closure) {
+	WWWWidget rw = (WWWWidget)w;
+	rw->www.get_text_callback = callback;
+	rw->www.get_text_closure = closure;
+}
+
+void WWWSetPasteCallback(Widget w, void (*callback)(Widget, void *, const char *), void *closure) {
+	WWWWidget rw = (WWWWidget)w;
+	rw->www.paste_callback = callback;
+	rw->www.paste_closure = closure;
 }

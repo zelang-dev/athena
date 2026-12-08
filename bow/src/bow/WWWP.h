@@ -1,21 +1,5 @@
 /*
  * WWWP.h
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 #ifndef __WWWP_H__
 #define __WWWP_H__
@@ -44,6 +28,20 @@ typedef struct _WWWPart
   /* Public */
   Pixel       foreground;
   Pixel       background;
+
+/* Text selection and clipboard state */
+  Boolean selecting;
+  Boolean has_selection;
+  Position sel_start_x, sel_start_y;
+  Position sel_end_x, sel_end_y;
+  char *selected_text;
+  Atom clipboard_atom;
+
+  /* Optional callbacks into HTML/DOM layer for text extraction & paste */
+  char *(*get_text_callback)(Widget, void *, int, int, int, int, Boolean);
+  void *get_text_closure;
+  void (*paste_callback)(Widget, void *, const char *);
+  void *paste_closure;
 
   /* X Private */
   Widget      vert_bar, horiz_bar;  /* scroll bars */

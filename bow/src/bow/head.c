@@ -26,6 +26,56 @@ static void OFind(Widget, XtPointer, XtPointer);
 static void DFind(Widget, XtPointer, XtPointer);
 static void Find(Widget, XtPointer, XtPointer);
 
+static void HeadLayoutToolbar(BowContext wc) {
+	Widget nav, *children = NULL;
+	Cardinal num_children = 0, i;
+	Dimension nav_w = 0, used_w = 0, cw = 0, bw = 0;
+	int dist = 4;
+
+	if (!wc || !wc->url)
+		return;
+
+	nav = XtParent(wc->url);
+	if (!nav)
+		return;
+
+	XtVaGetValues(nav,
+		XtNwidth, &nav_w,
+		XtNdefaultDistance, &dist,
+		XtNchildren, &children,
+		XtNnumChildren, &num_children,
+		NULL);
+
+	if (nav_w == 0 && wc->toplevel) {
+		XtVaGetValues(wc->toplevel, XtNwidth, &nav_w, NULL);
+	}
+	if (nav_w == 0)
+		return;
+
+	used_w = (Dimension)dist;
+	for (i = 0; i < num_children; i++) {
+		Widget child = children[i];
+		if (!child || !XtIsManaged(child) || child == wc->url)
+			continue;
+		XtVaGetValues(child, XtNwidth, &cw, XtNborderWidth, &bw, NULL);
+		used_w += cw + bw * 2 + (Dimension)dist;
+	}
+
+	XtVaGetValues(wc->url, XtNborderWidth, &bw, NULL);
+	used_w += bw * 2 + (Dimension)dist;
+
+	Dimension url_w = (nav_w > used_w + 40) ? (nav_w - used_w) : 40;
+	XtVaSetValues(wc->url, XtNwidth, url_w, NULL);
+}
+
+static void ToolbarResizeEH(Widget w, XtPointer closure, XEvent *event, Boolean *cont) {
+	(void)w;
+	(void)cont;
+	if (event->type == ConfigureNotify || event->type == MapNotify) {
+		HeadLayoutToolbar((BowContext)closure);
+	}
+}
+
 /*
  * HeadCreate
  *
@@ -102,6 +152,7 @@ static void CreateWidgets(BowContext wc) {
 
 		form = ats_toolbar_set(wc->athena, box, Go, NULL, "Go", false);
 		ats_alignfield(form, wc->url, false);
+		XtAddEventHandler(box, StructureNotifyMask, False, ToolbarResizeEH, (XtPointer)wc);
 		XtOverrideTranslations(wc->url, XtParseTranslationTable("<Key>Return: ReturnAction()"));
 	}
 
@@ -125,6 +176,7 @@ static void CreateWidgets(BowContext wc) {
 	wc->athena->app->name = wc->athena->title;
 	wc->athena->web->priv.ats = wc->athena;
 	wc->athena->web->priv.context = wc;
+	HeadLayoutToolbar(wc);
 	wc->athena->wmDeleteMessage = ats_display_wm(wc->cres->dpy, wc->athena->win, wc->athena->use_icon, NULL, NULL);
 	XtOverrideTranslations(wc->toplevel, XtParseTranslationTable("<Message>WM_PROTOCOLS: DeleteAction()"));
 }
@@ -314,23 +366,19 @@ static void Dup(Widget w, XtPointer cldata, XtPointer cbdata) {
 }
 
 static void Go(Widget w, XtPointer cldata, XtPointer cbdata) {
-	BowResources globalcres = ((BowContext)cldata)->cres;
-	BowContext c;
+	BowContext wc = (BowContext)cldata;
 	char *url;
+	(void)w;
+	(void)cbdata;
 
-	for (c = (BowContext)GListGetHead(globalcres->heads); c != NULL;
-		c = (BowContext)GListGetNext(globalcres->heads)) {
-		if (c->url == w) {
-			url = TextFieldGetString(c->url);
-			if (url == NULL || url[0] == '\0') {
-				TextFieldSetString(c->url, url);
-				break;
-			} else {
-				StackOpen(c->tstack, RequestCreate(globalcres, url, NULL));
-			}
-			break;
-		}
+	if (!wc || !wc->url)
+		return;
+
+	url = TextFieldGetString(wc->url);
+	if (url != NULL && url[0] != '\0') {
+		StackOpen(wc->tstack, RequestCreate(wc->cres, url, NULL));
 	}
+	XtFree(url);
 }
 
 /*
@@ -478,7 +526,6 @@ void HeadCreate(BowResources cres, BowRequest *first, BowRequest *lastresort) {
 			XFree(buffer);
 
 			if ((wr = RequestCreate(wc->cres, url, base_url)) != NULL) {
-				XStoreBytes(cres->dpy, "", 0);
 			}
 
 			MPDestroy(mp);

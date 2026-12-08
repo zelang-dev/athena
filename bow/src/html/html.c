@@ -4,11 +4,7 @@
  * libhtml5 - HTML->X renderer
  */
 
-
-
 #include <stdio.h>
-
-
 #include "html.h"
 
 static void EndTag(HTMLInfo, HTMLTag, MLElement);
@@ -613,6 +609,12 @@ void HTMLStart(HTMLInfo li) {
 		MLCreateTag(li->hs,
 			"<xxx-document>", strlen("<xxx-document>")));
 
+	if (li->textboxes != NULL)
+		GListDestroy(li->textboxes);
+
+	li->textboxes = GListCreate();
+	li->has_selection = false;
+	li->focused_input = NULL;
 	li->topenv->ff = FLOW_LEFT_JUSTIFY;
 	li->topenv->anchor = NULL;
 	li->topenv->fi = HTMLDupFont(li, li->cfi);

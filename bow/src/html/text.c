@@ -23,27 +23,76 @@ static char *ExpandTabs(HTMLInfo, char *, size_t, size_t);
 static void LineMode(HTMLInfo, HTMLEnv, MLElement);
 static void HTMLPreformatted(HTMLInfo, HTMLEnv, char *, size_t);
 
+static bool BoxIsSelected(HTMLInfo li, HTMLBox box) {
+	if (!li->has_selection)
+		return false;
+
+	int top_y = li->sel_y1 < li->sel_y2 ? li->sel_y1 : li->sel_y2;
+	int bot_y = li->sel_y1 < li->sel_y2 ? li->sel_y2 : li->sel_y1;
+	int start_x = (li->sel_y1 < li->sel_y2 || (li->sel_y1 == li->sel_y2 && li->sel_x1 <= li->sel_x2))
+		? li->sel_x1 : li->sel_x2;
+	int end_x = (li->sel_y1 < li->sel_y2 || (li->sel_y1 == li->sel_y2 && li->sel_x1 <= li->sel_x2))
+		? li->sel_x2 : li->sel_x1;
+
+	int box_top = box->y;
+	int box_bot = box->y + (int)box->height;
+	int box_left = box->x;
+	int box_right = box->x + (int)box->width;
+
+	if (box_bot < top_y || box_top > bot_y)
+		return false;
+
+	/* Single-line selection */
+	if (top_y >= box_top && bot_y <= box_bot)
+		return (box_right >= start_x && box_left <= end_x);
+
+	/* First line of multi-line selection */
+	if (top_y >= box_top && top_y <= box_bot)
+		return (box_right >= start_x);
+
+	/* Last line of multi-line selection */
+	if (bot_y >= box_top && bot_y <= box_bot)
+		return (box_left <= end_x);
+
+	/* Middle lines */
+	return true;
+}
+
 /*
  * RenderText
  */
 static void RenderText(HTMLInfo li, HTMLBox box, Region r) {
 	TextState *ts = (TextState *)box->closure;
 	int x, y;
+	bool selected;
+	(void)r;
+
 	if (ts == NULL || ts->s == NULL || ts->len == 0)
 		return;
 
 	XFontStruct *font = HTMLGetFont(li, box->env);
-
 	XSetFont(li->dpy, li->gc, font->fid);
 
-	/* y position + ascent to line up correctly + descent for line spacing */
 	y = box->y + font->ascent;
 	x = box->x;
+	selected = BoxIsSelected(li, box);
+
+	if (selected) {
+		XSetForeground(li->dpy, li->gc, li->fg);
+		XFillRectangle(li->dpy, li->win, li->gc, x, box->y,
+			box->width, (unsigned int)(font->ascent + font->descent));
+		XSetForeground(li->dpy, li->gc, li->bg);
+		XDrawString(li->dpy, li->win, li->gc, x, y, ts->s, (int)ts->len);
+		XSetForeground(li->dpy, li->gc, li->fg);
+		return;
+	}
 
 	if (box->env->anchor != NULL) {
 		if (HTMLTestB(box, BOX_SELECT)) {
 			XSetForeground(li->dpy, li->gc, li->anchor_select_color);
-		} else XSetForeground(li->dpy, li->gc, li->anchor_color);
+		} else {
+			XSetForeground(li->dpy, li->gc, li->anchor_color);
+		}
 
 		XDrawString(li->dpy, li->win, li->gc, x, y, ts->s, (int)ts->len);
 		XDrawLine(li->dpy, li->win, li->gc, x, y + font->descent - 1,
@@ -139,6 +188,8 @@ HTMLBox HTMLCreateTextBox(HTMLInfo li, HTMLEnv env, char *s, size_t slen) {
 	box->height = font->ascent + font->descent + li->textLineSpace;
 	box->baseline = font->ascent + li->textLineSpace;
 	li->box = box;
+	if (li->textboxes != NULL)
+		GListAddTail(li->textboxes, box);
 
 	return(box);
 }
@@ -375,4 +426,110 @@ void HTMLStringSpacify(char *s, size_t len) {
 	for (cp = s; cp < lastcp; cp++) {
 		if (isspace8(*cp)) *cp = ' ';
 	}
+}
+
+typedef struct {
+	char *buf;
+	size_t len;
+	size_t cap;
+	int    last_y;
+	bool   has_prev;
+} SelBuf;
+
+static void sel_append(SelBuf *sb, const char *s, size_t n) {
+	if (!s || n == 0)
+		return;
+	if (sb->len + n + 2 > sb->cap) {
+		size_t new_cap = sb->cap ? sb->cap * 2 : 512;
+		while (new_cap < sb->len + n + 2)
+			new_cap *= 2;
+		char *nb = (char *)realloc(sb->buf, new_cap);
+		if (!nb)
+			return;
+		sb->buf = nb;
+		sb->cap = new_cap;
+	}
+	memcpy(sb->buf + sb->len, s, n);
+	sb->len += n;
+	sb->buf[sb->len] = '\0';
+}
+
+static void collect_env_text(HTMLInfo li, HTMLBox box, bool select_all, SelBuf *sb) {
+	if (!box)
+		return;
+
+	if (box->render == RenderText) {
+		TextState *ts = (TextState *)box->closure;
+		if (ts && ts->s && ts->len > 0 && (select_all || BoxIsSelected(li, box))) {
+			if (sb->has_prev) {
+				if (box->y > sb->last_y + 3)
+					sel_append(sb, "\n", 1);
+				else if (sb->len > 0 && sb->buf[sb->len - 1] != ' ' && sb->buf[sb->len - 1] != '\n')
+					sel_append(sb, " ", 1);
+			}
+			sel_append(sb, ts->s, ts->len);
+			sb->last_y = box->y;
+			sb->has_prev = true;
+		}
+		return;
+	}
+
+	if (box->env->blist != NULL) {
+		HTMLBox child;
+		for (child = (HTMLBox)GListGetHead(box->env->blist); child != NULL;
+			child = (HTMLBox)GListGetNext(box->env->blist)) {
+			collect_env_text(li, child, select_all, sb);
+		}
+	}
+}
+
+char *HTMLGetTextRange(void *closure, int x1, int y1, int x2, int y2, bool select_all) {
+	HTMLInfo li = (HTMLInfo)closure;
+	SelBuf sb = {NULL, 0, 0, 0, false};
+
+	if (!li)
+		return NULL;
+
+	if (select_all) {
+		li->has_selection = true;
+		li->sel_x1 = 0;
+		li->sel_y1 = 0;
+		li->sel_x2 = 1000000;
+		li->sel_y2 = 1000000;
+	} else if (x1 == x2 && y1 == y2) {
+		li->has_selection = false;
+	} else {
+		li->has_selection = true;
+		li->sel_x1 = x1;
+		li->sel_y1 = y1;
+		li->sel_x2 = x2;
+		li->sel_y2 = y2;
+	}
+
+	if (li->textboxes != NULL && (li->has_selection || select_all)) {
+		HTMLBox box;
+		for (box = (HTMLBox)GListGetHead(li->textboxes); box != NULL;
+			box = (HTMLBox)GListGetNext(li->textboxes)) {
+			if (box->render != RenderText)
+				continue;
+			TextState *ts = (TextState *)box->closure;
+			if (ts && ts->s && ts->len > 0 && (select_all || BoxIsSelected(li, box))) {
+				if (sb.has_prev) {
+					if (box->y > sb.last_y + 3)
+						sel_append(&sb, "\n", 1);
+					else if (sb.len > 0 && sb.buf[sb.len - 1] != ' ' && sb.buf[sb.len - 1] != '\n')
+						sel_append(&sb, " ", 1);
+				}
+				sel_append(&sb, ts->s, ts->len);
+				sb.last_y = box->y;
+				sb.has_prev = true;
+			}
+		}
+	}
+
+	if (li->dpy != NULL && li->win != None) {
+		XClearArea(li->dpy, li->win, 0, 0, 0, 0, True);
+	}
+
+	return sb.buf;
 }

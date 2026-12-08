@@ -543,6 +543,7 @@ FORCEINLINE ats_wnd ats_richtext_set(ats_wnd on, int width, int height) {
 
 	TextFieldAutoFocus(text);
 	XtAddCallback(text, XtNactivateCallback, activate, ui);
+	ats_clipboard_bind(text);
 	return text;
 }
 
@@ -566,6 +567,7 @@ FORCEINLINE ats_wnd ats_textfield_set(ats_wnd on, char *initial, int x, int y, i
 		NULL);
 
 	TextFieldAutoFocus(text);
+	ats_clipboard_bind(text);
 	return text;
 }
 
@@ -1242,83 +1244,237 @@ FORCEINLINE void ResetSourceChanged(Widget widget) {
 	source_changed = FALSE;
 }
 
-/* Copy text to CLIPBOARD */
-void copyToClipboard(Widget w) {
-	char *text = NULL;
+/* Extract selected text (or full string fallback) from any Athena/Xaw/WWW widget */
+static char *ats_extract_widget_text(Widget w, Boolean selection_only) {
+	if (!w || !main_athena_info)
+		return NULL;
 
-	XtVaGetValues(w, XtNstring, &text, NULL);
-	if (!text || strlen(text) == 0)
+	if (XtIsSubclass(w, asciiTextWidgetClass)) {
+		XawTextPosition begin = 0, end = 0;
+		XawTextGetSelectionPos(w, &begin, &end);
+		if (end > begin) {
+			Widget src = XawTextGetSource(w);
+			XawTextBlock blk;
+			size_t total = (size_t)(end - begin);
+			char *out = (char *)malloc(total + 1);
+			size_t copied = 0;
+			XawTextPosition pos = begin;
+			if (!out)
+				return NULL;
+			while (pos < end) {
+				int to_read = (int)((end - pos) > 4096 ? 4096 : (end - pos));
+				XawTextSourceRead(src, pos, &blk, to_read);
+				if (blk.length <= 0)
+					break;
+				strncpy(out + copied, blk.ptr, (size_t)blk.length);
+				copied += (size_t)blk.length;
+				pos += blk.length;
+			}
+			out[copied] = '\0';
+			return out;
+		}
+		if (!selection_only) {
+			char *s = NULL;
+			XtVaGetValues(w, XtNstring, &s, NULL);
+			return s ? strdup(s) : NULL;
+		}
+		return NULL;
+	}
+
+	if (XtIsSubclass(w, textfieldWidgetClass)) {
+		char *sel = TextFieldGetSelectionString(w);
+		if (sel && *sel)
+			return sel;
+		XtFree(sel);
+		if (!selection_only) {
+			char *s = TextFieldGetString(w);
+			if (s && *s)
+				return s;
+			XtFree(s);
+		}
+		return NULL;
+	}
+
+	/* Fallback for custom widgets (e.g., WWW) that expose XtNstring or selection */
+	if (!selection_only) {
+		char *s = NULL;
+		XtVaGetValues(w, XtNstring, &s, NULL);
+		return s ? strdup(s) : NULL;
+	}
+	return NULL;
+}
+
+/* Insert pasted text at the cursor in any Athena/Xaw/WWW widget */
+static void ats_insert_widget_text(Widget w, const char *text) {
+	if (!w || !text || !*text)
 		return;
 
-	XSetSelectionOwner(main_athena_info->dpy, main_athena_info->clipboardAtom, XtWindow(w), CurrentTime);
-	printf("Copied to CLIPBOARD (UTF-8): %s\n", text);
+	if (XtIsSubclass(w, asciiTextWidgetClass)) {
+		XawTextBlock blk;
+		XawTextPosition begin = 0, end = 0;
+		XawTextGetSelectionPos(w, &begin, &end);
+		if (end <= begin)
+			begin = end = XawTextGetInsertionPoint(w);
+		blk.firstPos = 0;
+		blk.length = (int)strlen(text);
+		blk.ptr = (char *)text;
+		blk.format = FMT8BIT;
+		XawTextReplace(w, begin, end, &blk);
+		XawTextSetInsertionPoint(w, begin + blk.length);
+		return;
+	}
+
+	if (XtIsSubclass(w, textfieldWidgetClass)) {
+		int pos = TextFieldGetInsertionPosition(w);
+		TextFieldReplace(w, pos, pos, (char *)text);
+		return;
+	}
+
+	XtVaSetValues(w, XtNstring, (XtArgVal)text, NULL);
 }
 
-/* Copy text to both CLIPBOARD and PRIMARY */
-void copyToBoth(Widget w) {
-	char *text = NULL;
-
-	XtVaGetValues(w, XtNstring, &text, NULL);
-	if (!text || strlen(text) == 0)
+/* Set global clipboard string and own X11 CLIPBOARD + PRIMARY + CUT_BUFFER0 */
+void ats_clipboard_set_text(const char *text, Boolean both) {
+	ats_t *ui = main_athena_info;
+	if (!ui || !text || !*text)
 		return;
 
-	XSetSelectionOwner(main_athena_info->dpy, main_athena_info->clipboardAtom, XtWindow(w), CurrentTime);
-	XSetSelectionOwner(main_athena_info->dpy, main_athena_info->primaryAtom, XtWindow(w), CurrentTime);
-	printf("Copied to CLIPBOARD & PRIMARY (UTF-8): %s\n", text);
-}
+	free(ui->clipboard_buf);
+	ui->clipboard_buf = strdup(text);
+	if (both) {
+		free(ui->primary_buf);
+		ui->primary_buf = strdup(text);
+	}
 
-/* Paste from CLIPBOARD first, fallback to PRIMARY */
-FORCEINLINE void pasteFromClipboard(Widget w) {
-	XConvertSelection(main_athena_info->dpy, main_athena_info->clipboardAtom,
-		main_athena_info->utf8Atom, main_athena_info->utf8Atom, XtWindow(w), CurrentTime);
-}
-
-/* Paste from PRIMARY directly */
-FORCEINLINE void pasteFromPrimary(Widget w) {
-	XConvertSelection(main_athena_info->dpy, main_athena_info->primaryAtom, main_athena_info->utf8Atom,
-		main_athena_info->utf8Atom, XtWindow(w), CurrentTime);
-}
-
-/* Auto-own PRIMARY when selection changes */
-void ats_clipboard_selection(Widget w, XtPointer client_data, XtPointer call_data) {
-	(void)client_data;
-	(void)call_data;
-	char *text = NULL;
-
-	XtVaGetValues(w, XtNstring, &text, NULL);
-	if (text && strlen(text) > 0) {
-		XSetSelectionOwner(main_athena_info->dpy, main_athena_info->primaryAtom, XtWindow(w), CurrentTime);
-		printf("PRIMARY selection set automatically.\n");
+	if (ui->dpy && ui->win) {
+		XSetSelectionOwner(ui->dpy, ui->clipboardAtom, ui->win, CurrentTime);
+		if (both)
+			XSetSelectionOwner(ui->dpy, ui->primaryAtom, ui->win, CurrentTime);
+		XStoreBytes(ui->dpy, text, (int)strlen(text));
+		XFlush(ui->dpy);
 	}
 }
 
-/* Keyboard handler for shortcuts */
+void copyToClipboard(Widget w) {
+	char *text = ats_extract_widget_text(w, True);
+	if (!text)
+		text = ats_extract_widget_text(w, False);
+	if (text) {
+		ats_clipboard_set_text(text, False);
+		free(text);
+	}
+}
+
+void copyToBoth(Widget w) {
+	char *text = ats_extract_widget_text(w, True);
+	if (!text)
+		text = ats_extract_widget_text(w, False);
+	if (text) {
+		ats_clipboard_set_text(text, True);
+		free(text);
+	}
+}
+
+FORCEINLINE void pasteFromClipboard(Widget w) {
+	ats_t *ui = main_athena_info;
+	if (!ui || !ui->dpy || !ui->win)
+		return;
+	ui->paste_target = w;
+	XConvertSelection(ui->dpy, ui->clipboardAtom, ui->utf8Atom,
+		ui->utf8Atom, ui->win, CurrentTime);
+	XFlush(ui->dpy);
+}
+
+FORCEINLINE void pasteFromPrimary(Widget w) {
+	ats_t *ui = main_athena_info;
+	if (!ui || !ui->dpy || !ui->win)
+		return;
+	ui->paste_target = w;
+	XConvertSelection(ui->dpy, ui->primaryAtom, ui->utf8Atom,
+		ui->utf8Atom, ui->win, CurrentTime);
+	XFlush(ui->dpy);
+}
+
+/* Auto-own PRIMARY when selection changes in AsciiText */
+void ats_clipboard_selection(Widget w, XtPointer client_data, XtPointer call_data) {
+	ats_t *ui = main_athena_info;
+	char *text;
+	(void)client_data;
+	(void)call_data;
+
+	if (!ui)
+		return;
+	text = ats_extract_widget_text(w, True);
+	if (text && *text) {
+		free(ui->primary_buf);
+		ui->primary_buf = text;
+		if (ui->dpy && ui->win) {
+			XSetSelectionOwner(ui->dpy, ui->primaryAtom, ui->win, CurrentTime);
+			XFlush(ui->dpy);
+		}
+	} else {
+		free(text);
+	}
+}
+
+/* Global keyboard/mouse handler attached to every widget */
 void ats_clipboard_keyhandler(Widget w, XtPointer client_data, XEvent *event, Boolean *cont) {
 	(void)client_data;
-	(void)cont;
+
+	/* Let WWW widget handle its own selection/clipboard actions */
+	if (w && XtParent(w) && strcmp(XtName(w), "child") == 0
+		&& XtParent(w) && strcmp(XtName(XtParent(w)), "clip") == 0) {
+		return;
+	}
 
 	if (event->type == KeyPress) {
 		KeySym keysym;
-		char buffer[10];
+		char buffer[16];
 		XLookupString(&event->xkey, buffer, sizeof(buffer), &keysym, NULL);
 
 		unsigned int state = event->xkey.state;
-		if ((state & ControlMask) && keysym == XK_c) {
-			copyToClipboard(w);
-		} else if ((state & ControlMask) && (state & ShiftMask) && keysym == XK_c) {
+		if ((state & ControlMask) && (keysym == XK_c || keysym == XK_C)) {
 			copyToBoth(w);
-		} else if ((state & ControlMask) && keysym == XK_v) {
+			if (cont) *cont = False;
+		} else if ((state & ControlMask) && (keysym == XK_x || keysym == XK_X)) {
+			copyToBoth(w);
+			if (XtIsSubclass(w, asciiTextWidgetClass)) {
+				XawTextPosition b = 0, e = 0;
+				XawTextGetSelectionPos(w, &b, &e);
+				if (e > b) {
+					XawTextBlock empty = {0, 0, "", FMT8BIT};
+					XawTextReplace(w, b, e, &empty);
+				}
+			}
+			if (cont) *cont = False;
+		} else if ((state & ControlMask) && (keysym == XK_v || keysym == XK_V)) {
 			pasteFromClipboard(w);
+			if (cont) *cont = False;
 		} else if ((state & ShiftMask) && keysym == XK_Insert) {
 			pasteFromPrimary(w);
+			if (cont) *cont = False;
 		}
+	} else if (event->type == ButtonRelease && event->xbutton.button == Button2) {
+		pasteFromPrimary(w);
+		if (cont) *cont = False;
 	}
 }
 
-/* Handle SelectionRequest: send UTF-8 text */
+/* Handle SelectionRequest on ui->win: serve TARGETS, UTF8_STRING, STRING, TEXT */
 void handleSelectionRequest(Widget w, XEvent *event) {
+	ats_t *ui = main_athena_info;
 	XSelectionRequestEvent *req = &event->xselectionrequest;
 	XSelectionEvent sel;
+	const char *text = NULL;
+	(void)w;
+
+	if (!ui)
+		return;
+
+	if (req->property == None) {
+		req->property = req->target;
+	}
+
 	memset(&sel, 0, sizeof(sel));
 	sel.type = SelectionNotify;
 	sel.display = req->display;
@@ -1326,28 +1482,76 @@ void handleSelectionRequest(Widget w, XEvent *event) {
 	sel.selection = req->selection;
 	sel.target = req->target;
 	sel.time = req->time;
+	sel.property = None;
 
-	char *text;
-	XtVaGetValues(w, XtNstring, &text, NULL);
+	if (req->selection == ui->primaryAtom)
+		text = ui->primary_buf ? ui->primary_buf : ui->clipboard_buf;
+	else
+		text = ui->clipboard_buf ? ui->clipboard_buf : ui->primary_buf;
 
-	if (req->target == main_athena_info->utf8Atom || req->target == XA_STRING) {
-		XChangeProperty(main_athena_info->dpy, req->requestor, req->property,
-			req->target, 8, PropModeReplace,
-			(unsigned char *)text, strlen(text));
+	if (req->target == ui->targetsAtom) {
+		Atom targets[4];
+		targets[0] = ui->targetsAtom;
+		targets[1] = ui->utf8Atom;
+		targets[2] = XA_STRING;
+		targets[3] = XInternAtom(ui->dpy, "TEXT", False);
+		XChangeProperty(ui->dpy, req->requestor, req->property,
+			XA_ATOM, 32, PropModeReplace, (unsigned char *)targets, 4);
 		sel.property = req->property;
-	} else {
-		sel.property = None;
+	} else if (text != NULL &&
+		(req->target == ui->utf8Atom || req->target == XA_STRING ||
+			req->target == XInternAtom(ui->dpy, "TEXT", False))) {
+		XChangeProperty(ui->dpy, req->requestor, req->property,
+			req->target, 8, PropModeReplace,
+			(unsigned char *)text, (int)strlen(text));
+		sel.property = req->property;
 	}
-	XSendEvent(main_athena_info->dpy, req->requestor, False, 0, (XEvent *)&sel);
+
+	XSendEvent(ui->dpy, req->requestor, False, 0, (XEvent *)&sel);
+	XFlush(ui->dpy);
 }
 
-/* Handle SelectionNotify: receive UTF-8 or fallback */
+/* Handle SelectionNotify on ui->win: insert into ui->paste_target with fallbacks */
 void handleSelectionNotify(Widget w, XEvent *event) {
+	ats_t *ui = main_athena_info;
+	Widget target;
+	(void)w;
+
+	if (!ui)
+		return;
+
+	target = ui->paste_target;
+
 	if (event->xselection.property == None) {
-		/* Fallback: try PRIMARY if CLIPBOARD failed */
-		if (event->xselection.selection == main_athena_info->clipboardAtom) {
-			XConvertSelection(main_athena_info->dpy, main_athena_info->primaryAtom, main_athena_info->utf8Atom,
-				main_athena_info->utf8Atom, XtWindow(w), CurrentTime);
+		/* 1. If UTF8_STRING failed on CLIPBOARD, retry XA_STRING */
+		if (event->xselection.selection == ui->clipboardAtom &&
+			event->xselection.target == ui->utf8Atom) {
+			XConvertSelection(ui->dpy, ui->clipboardAtom, XA_STRING,
+				XA_STRING, ui->win, CurrentTime);
+			return;
+		}
+		/* 2. If CLIPBOARD failed completely, fall back to PRIMARY */
+		if (event->xselection.selection == ui->clipboardAtom) {
+			XConvertSelection(ui->dpy, ui->primaryAtom, ui->utf8Atom,
+				ui->utf8Atom, ui->win, CurrentTime);
+			return;
+		}
+		/* 3. Final fallback: internal buffer or XA_CUT_BUFFER0 */
+		if (ui->clipboard_buf && target) {
+			ats_insert_widget_text(target, ui->clipboard_buf);
+		} else if (target) {
+			int nbytes = 0;
+			char *cut = XFetchBytes(ui->dpy, &nbytes);
+			if (cut && nbytes > 0) {
+				char *tmp = (char *)malloc((size_t)nbytes + 1);
+				if (tmp) {
+					memcpy(tmp, cut, (size_t)nbytes);
+					tmp[nbytes] = '\0';
+					ats_insert_widget_text(target, tmp);
+					free(tmp);
+				}
+			}
+			if (cut) XFree(cut);
 		}
 		return;
 	}
@@ -1355,14 +1559,28 @@ void handleSelectionNotify(Widget w, XEvent *event) {
 	Atom actualType;
 	int actualFormat;
 	unsigned long nitems, bytesAfter;
-	unsigned char *prop;
-	if (XGetWindowProperty(main_athena_info->dpy, XtWindow(w), event->xselection.property, 0, (~0L),
-		False, AnyPropertyType, &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success) {
-		if (prop) {
-			XtVaSetValues(w, XtNstring, prop, NULL);
-			XFree(prop);
+	unsigned char *prop = NULL;
+	if (XGetWindowProperty(ui->dpy, ui->win, event->xselection.property, 0, (~0L),
+		True, AnyPropertyType, &actualType, &actualFormat, &nitems, &bytesAfter, &prop) == Success) {
+		if (prop && nitems > 0 && target) {
+			char *tmp = (char *)malloc(nitems + 1);
+			if (tmp) {
+				memcpy(tmp, prop, nitems);
+				tmp[nitems] = '\0';
+				ats_insert_widget_text(target, tmp);
+				free(tmp);
+			}
 		}
+		if (prop)
+			XFree(prop);
 	}
+}
+
+void ats_clipboard_bind(ats_wnd w) {
+	if (!w)
+		return;
+	XtAddEventHandler(w, KeyPressMask | ButtonReleaseMask, False,
+		ats_clipboard_keyhandler, NULL);
 }
 
 ats_wnd ats_ascii_set(ats_wnd on, ats_str tagtitle, char *buffer, ats_editmode mode,
@@ -1386,7 +1604,7 @@ ats_wnd ats_ascii_set(ats_wnd on, ats_str tagtitle, char *buffer, ats_editmode m
 		NULL);
 
 	XtAddCallback(textwindow, XtNcallback, ats_clipboard_selection, NULL);
-	XtAddEventHandler(textwindow, KeyPressMask, False, ats_clipboard_keyhandler, NULL);
+	ats_clipboard_bind(textwindow);
 	return textwindow;
 }
 
@@ -1527,7 +1745,8 @@ void ats_active(ats_t *ui) {
 					ui->av.state = STATE_STOPPED;
 				pthread_mutex_unlock(&ui->av.media_mutex);
 			}
-		} else if (ui->webview_set && ui->xev.type == ConfigureNotify && ui->web->priv.inspector_window) {
+		} else if (ui->webview_set && ui->xev.type == ConfigureNotify
+			&& ui->xev.xconfigure.window == ui->win && ui->web->priv.inspector_window) {
 			XConfigureEvent xce = ui->xev.xconfigure;
 			if (xce.width != ui->web->width) {
 				ui->web->width = xce.width;
@@ -1677,16 +1896,17 @@ int ats_handler(ats_t *ui) {
 			return 0;
 
 		XtAppNextEvent(ui->app_con, &ui->xev);
-		if (ui->xev.type == SelectionRequest && ui->app->app_data) {
-			handleSelectionRequest((Widget)ui->app->app_data, &ui->xev);
-		} else if (ui->xev.type == SelectionNotify && ui->app->app_data) {
-			handleSelectionNotify((Widget)ui->app->app_data, &ui->xev);
+		if (ui->xev.type == SelectionRequest) {
+			handleSelectionRequest(ui->wnd, &ui->xev);
+		} else if (ui->xev.type == SelectionNotify) {
+			handleSelectionNotify(ui->wnd, &ui->xev);
 		}
 
 		XtDispatchEvent(&ui->xev);
 		switch (ui->xev.type) {
 			case ConfigureNotify:
-				if (ui->webview_set && ui->web->priv.inspector_window) {
+				if (ui->webview_set && ui->xev.xconfigure.window == ui->win
+					&& ui->web->priv.inspector_window) {
 					XConfigureEvent xce = ui->xev.xconfigure;
 					if (xce.width != ui->web->width) {
 						ui->web->width = xce.width;
@@ -1816,8 +2036,10 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 		ui->dpy = XtDisplayOfObject(ui->topLevel);
 		ui->clipboardAtom = XInternAtom(ui->dpy, CLIPBOARD, False);
 		ui->primaryAtom = XA_PRIMARY;
-		ui->utf8Atom = XInternAtom(ui->dpy, "UTF8_STRING", True);
+		ui->utf8Atom = XInternAtom(ui->dpy, "UTF8_STRING", False);
 		ui->saveAtom = XInternAtom(ui->dpy, "SAVE_TARGETS", False);
+		ui->targetsAtom = XInternAtom(ui->dpy, "TARGETS", False);
+		ui->clipboardMgrAtom = XInternAtom(ui->dpy, "CLIPBOARD_MANAGER", False);
 		main_athena_info = ui;
 		main_athena_info->wnd = ui->topLevel;
 		if (catch_err) {
@@ -2146,6 +2368,38 @@ FORCEINLINE int ats_video_set(ats_t *ui, ats_wnd on, char *path) {
 	return 0;
 }
 
+static void ats_clipboard_persist(ats_t *ui) {
+	if (!ui || !ui->dpy || !ui->win || !ui->clipboard_buf || !*ui->clipboard_buf)
+		return;
+
+	/* Always save to XA_CUT_BUFFER0 so xterm/X11 clients can still paste */
+	XStoreBytes(ui->dpy, ui->clipboard_buf, (int)strlen(ui->clipboard_buf));
+
+	/* Hand off CLIPBOARD ownership to desktop CLIPBOARD_MANAGER (ICCCM SAVE_TARGETS) */
+	Window mgr = XGetSelectionOwner(ui->dpy, ui->clipboardMgrAtom);
+	if (mgr != None && XGetSelectionOwner(ui->dpy, ui->clipboardAtom) == ui->win) {
+		Atom prop = XInternAtom(ui->dpy, "ATENA_SAVE_TARGETS", False);
+		XChangeProperty(ui->dpy, ui->win, prop, XA_ATOM, 32,
+			PropModeReplace, (unsigned char *)&ui->utf8Atom, 1);
+		XConvertSelection(ui->dpy, ui->clipboardMgrAtom, ui->saveAtom,
+			prop, ui->win, CurrentTime);
+		XSync(ui->dpy, False);
+
+		int i;
+		/* Briefly service the clipboard manager's SelectionRequest before closing */
+		for (i = 0; i < 20; i++) {
+			XEvent ev;
+			if (XCheckTypedWindowEvent(ui->dpy, ui->win, SelectionRequest, &ev)) {
+				handleSelectionRequest(ui->wnd, &ev);
+			} else if (XCheckTypedWindowEvent(ui->dpy, ui->win, SelectionNotify, &ev)) {
+				break;
+			}
+			usleep(5000);
+		}
+	}
+	XFlush(ui->dpy);
+}
+
 void ats_close(ats_t *ui) {
 	if (ui) {
 		if (ui->av.video_set) {
@@ -2198,6 +2452,7 @@ void ats_close(ats_t *ui) {
 				qjs_exit();
 		}
 
+		ats_clipboard_persist(ui);
 		if (ui->wnd)
 			XtDestroyWidget(ui->wnd);
 
@@ -2227,6 +2482,7 @@ void ats_destroy(ats_t *ui) {
 	if (ui->icon_mask)
 		XFreePixmap(ui->dpy, ui->icon_mask);
 
+	ats_clipboard_persist(ui);
 	XtDestroyWidget(ui->app->wnd);
 	XtDestroyApplicationContext(ui->app_con);
 }
