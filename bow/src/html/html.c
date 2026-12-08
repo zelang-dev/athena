@@ -477,6 +477,42 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 			cenv->hidden = true;
 		}
 
+		if (first_elem != NULL && cenv->tag->id != TAG_HEAD &&
+			cenv->tag->id != TAG_SCRIPT && cenv->tag->id != TAG_STYLE) {
+			char *style = MLFindAttribute(first_elem, "style");
+			char *disp = CSSGetInlineProperty(style, "display");
+			if (!disp && li->css)
+				disp = CSSFindProperty(li->css, li->selectors, "display");
+
+			if (disp != NULL) {
+				if (strcasecmp(disp, "none") == 0) {
+					cenv->hidden = true;
+				} else if (strcasecmp(disp, "inline") == 0 ||
+					strcasecmp(disp, "inline-block") == 0 ||
+					strcasecmp(disp, "inline-flex") == 0) {
+					cenv->is_inline = true;
+				} else if (strcasecmp(disp, "flex") == 0 ||
+					strcasecmp(disp, "grid") == 0) {
+					char *fdir = CSSGetInlineProperty(style, "flex-direction");
+					if (!fdir && li->css)
+						fdir = CSSFindProperty(li->css, li->selectors, "flex-direction");
+					if (!fdir || strncasecmp(fdir, "column", 6) != 0) {
+						cenv->is_flex_row = true;
+					}
+				}
+			}
+
+			/* Hide collapsed Wikipedia Vector 2022 dropdown drawers & accessibility jump links */
+			if (!cenv->hidden && sel_class != NULL) {
+				if (strstr(sel_class, "vector-dropdown-content") != NULL ||
+					strstr(sel_class, "vector-pinnable-element") != NULL ||
+					strstr(sel_class, "vector-appearance") != NULL ||
+					strstr(sel_class, "mw-jump-link") != NULL) {
+					cenv->hidden = true;
+				}
+			}
+		}
+
 		if (HTMLDetailsIsClosedEnv(cenv)) {
 			cenv->hidden = true;
 		}

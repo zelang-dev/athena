@@ -79,6 +79,7 @@ static bool HTMLIsInlineDisplay(HTMLInfo li, MLElement p) {
 	char *val = HTMLGetCSSProp(li, p, "display");
 	if (val == NULL)
 		return(false);
+
 	return(strcasecmp(val, "inline") == 0 ||
 		strcasecmp(val, "inline-block") == 0 ||
 		strcasecmp(val, "inline-flex") == 0 ||
@@ -89,6 +90,7 @@ static bool HTMLIsBlockDisplay(HTMLInfo li, MLElement p) {
 	char *val = HTMLGetCSSProp(li, p, "display");
 	if (val == NULL)
 		return(false);
+
 	return(strcasecmp(val, "block") == 0 ||
 		strcasecmp(val, "flex") == 0 ||
 		strcasecmp(val, "grid") == 0);
@@ -98,10 +100,19 @@ static bool HTMLIsFlexRow(HTMLInfo li, MLElement p) {
 	char *disp = HTMLGetCSSProp(li, p, "display");
 	if (disp == NULL)
 		return(false);
-	if (strcasecmp(disp, "flex") != 0 && strcasecmp(disp, "inline-flex") != 0)
-		return(false);
-	char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
-	return(fdir == NULL || strcasecmp(fdir, "row") == 0 || strcasecmp(fdir, "row-reverse") == 0);
+
+	if (strcasecmp(disp, "flex") == 0 || strcasecmp(disp, "inline-flex") == 0) {
+		char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
+		return(fdir == NULL || strcasecmp(fdir, "row") == 0
+			|| strcasecmp(fdir, "row-reverse") == 0);
+	}
+
+	if (strcasecmp(disp, "grid") == 0 || strcasecmp(disp, "inline-grid") == 0) {
+		char *cols = HTMLGetCSSProp(li, p, "grid-template-columns");
+		return(cols != NULL && strchr(cols, ' ') != NULL);
+	}
+
+	return(false);
 }
 
 void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
@@ -145,6 +156,7 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 				i++;
 			}
 		}
+
 		tok[i] = '\0';
 		if (tok[0] != '\0' && GUIGetNamedColor(li->wd, tok, &pixel) == 0) {
 			env->has_bg = true;
@@ -172,26 +184,66 @@ HTMLFlowAlign HTMLResolveAlignment(HTMLInfo li, HTMLEnv env, MLElement p, HTMLFl
 		if (strcasecmp(val, "left") == 0) return(FLOW_LEFT_JUSTIFY);
 	}
 
-	/* 2. Check flexbox justify-content and float */
-	val = HTMLGetCSSProp(li, p, "justify-content");
-	if (val != NULL) {
-		if (strcasecmp(val, "flex-end") == 0 || strcasecmp(val, "end") == 0 ||
-			strcasecmp(val, "right") == 0)
-			return(FLOW_RIGHT_JUSTIFY);
-		if (strcasecmp(val, "center") == 0)
-			return(FLOW_CENTER_JUSTIFY);
-		if (strcasecmp(val, "flex-start") == 0 || strcasecmp(val, "start") == 0 ||
-			strcasecmp(val, "left") == 0)
-			return(FLOW_LEFT_JUSTIFY);
+	/* 2. Check flexbox direction + justify-content / align-items */
+	char *disp = HTMLGetCSSProp(li, p, "display");
+	if (disp != NULL && (strcasecmp(disp, "flex") == 0 || strcasecmp(disp, "inline-flex") == 0)) {
+		char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
+		bool is_col = (fdir != NULL && strncasecmp(fdir, "column", 6) == 0);
+		if (is_col) {
+			val = HTMLGetCSSProp(li, p, "align-items");
+			if (val != NULL && strcasecmp(val, "center") == 0)
+				return(FLOW_CENTER_JUSTIFY);
+			if (val != NULL && (strcasecmp(val, "flex-end") == 0 || strcasecmp(val, "end") == 0))
+				return(FLOW_RIGHT_JUSTIFY);
+		} else {
+			/* Check flex alignment (both row justify-content and column align-items) */
+			val = HTMLGetCSSProp(li, p, "display");
+			if (val != NULL && (strcasecmp(val, "flex") == 0 || strcasecmp(val, "inline-flex") == 0)) {
+				char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
+				char *fflow = HTMLGetCSSProp(li, p, "flex-flow");
+				bool is_col = (fdir != NULL && strncasecmp(fdir, "column", 6) == 0) ||
+					(fflow != NULL && strstr(fflow, "column") != NULL);
+				if (is_col) {
+					char *aitems = HTMLGetCSSProp(li, p, "align-items");
+					if (aitems != NULL && strcasecmp(aitems, "center") == 0)
+						return(FLOW_CENTER_JUSTIFY);
+				} else {
+					val = HTMLGetCSSProp(li, p, "justify-content");
+					if (val != NULL) {
+						if (strcasecmp(val, "flex-end") == 0 || strcasecmp(val, "end") == 0 ||
+							strcasecmp(val, "right") == 0)
+							return(FLOW_RIGHT_JUSTIFY);
+						if (strcasecmp(val, "center") == 0)
+							return(FLOW_CENTER_JUSTIFY);
+						if (strcasecmp(val, "flex-start") == 0 || strcasecmp(val, "start") == 0 ||
+							strcasecmp(val, "left") == 0)
+							return(FLOW_LEFT_JUSTIFY);
+					}
+				}
+			}
+		}
 	}
 
+	/* 3. Check CSS margin: 0 auto / margin-left: auto */
+	char *ml = HTMLGetCSSProp(li, p, "margin-left");
+	char *mr = HTMLGetCSSProp(li, p, "margin-right");
+	char *mg = HTMLGetCSSProp(li, p, "margin");
+	if ((ml && strcasecmp(ml, "auto") == 0 && mr && strcasecmp(mr, "auto") == 0) ||
+		(mg && strstr(mg, "auto") != NULL)) {
+		return(FLOW_CENTER_JUSTIFY);
+	}
+	if (ml && strcasecmp(ml, "auto") == 0) {
+		return(FLOW_RIGHT_JUSTIFY);
+	}
+
+	/* 4. Check float */
 	val = HTMLGetCSSProp(li, p, "float");
 	if (val != NULL) {
 		if (strcasecmp(val, "right") == 0) return(FLOW_RIGHT_JUSTIFY);
 		if (strcasecmp(val, "left") == 0) return(FLOW_LEFT_JUSTIFY);
 	}
 
-	/* 3. Check legacy HTML align attribute */
+	/* 5. Check legacy HTML align attribute */
 	if (p != NULL) {
 		aid = HTMLAttributeToID(p, "align");
 		if (aid == ATTRIB_CENTER) return(FLOW_CENTER_JUSTIFY);
@@ -199,7 +251,7 @@ HTMLFlowAlign HTMLResolveAlignment(HTMLInfo li, HTMLEnv env, MLElement p, HTMLFl
 		if (aid == ATTRIB_LEFT) return(FLOW_LEFT_JUSTIFY);
 	}
 
-	/* 4. Check class attribute for "center" or class-based centering */
+	/* 6. Check class attribute for "center" */
 	if (p != NULL && (val = MLFindAttribute(p, "class")) != NULL) {
 		if (strcasecmp(val, "center") == 0 || strstr(val, "center") != NULL) {
 			return(FLOW_CENTER_JUSTIFY);
@@ -306,20 +358,136 @@ void HTMLCenterEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLAddLineBreak(li, env);
 }
 
+typedef struct {
+	HTMLBox flow_box;
+	bool    is_floated;
+} HTMLDivFloatState;
+
+void HTMLDivAddBox(HTMLInfo li, HTMLEnv env, HTMLBox box) {
+	HTMLDivFloatState *dfs = (HTMLDivFloatState *)env->closure;
+	if (dfs != NULL && dfs->flow_box != NULL) {
+		HTMLLayoutBox(li, dfs->flow_box, box);
+		return;
+	}
+	if (env->penv != NULL) {
+		HTMLEnvAddBox(li, env->penv, box);
+	}
+}
+
 void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	char *cfloat = HTMLGetCSSProp(li, p, "float");
+	char *dclass = (p != NULL) ? MLFindAttribute(p, "class") : NULL;
+	char *did = (p != NULL) ? MLFindAttribute(p, "id") : NULL;
+	HTMLTagID tid = (env->tag != NULL) ? HTMLTagToID(env->tag) : TAG_DIV;
+	int float_dir = 0; /* 1 = left, 2 = right */
+
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
 	env->is_flex_row = HTMLIsFlexRow(li, p);
 	env->is_inline = HTMLIsInlineDisplay(li, p) ||
 		(env->penv != NULL && env->penv->is_flex_row);
 
-	if (!env->is_inline)
+	if (dclass != NULL) {
+		if (strstr(dclass, "vector-header-end") != NULL ||
+			strstr(dclass, "vector-user-links") != NULL ||
+			strstr(dclass, "vector-page-toolbar") != NULL ||
+			strstr(dclass, "vector-variants") != NULL ||
+			strstr(dclass, "hlist") != NULL ||
+			strstr(dclass, "vector-menu-content-list") != NULL) {
+			env->is_flex_row = true;
+		}
+	}
+
+	if (tid == TAG_NAV && env->penv != NULL &&
+		(env->penv->is_flex_row || HTMLTagToID(env->penv->tag) == TAG_HEADER)) {
+		env->is_flex_row = true;
+	}
+
+	if (did != NULL && (strcmp(did, "footer-places") == 0 || strcmp(did, "footer-info") == 0)) {
+		env->is_flex_row = true;
+	}
+
+	if ((cfloat && strcasecmp(cfloat, "right") == 0) ||
+		(dclass && (strstr(dclass, "tright") != NULL ||
+			strstr(dclass, "mw-halign-right") != NULL ||
+			strstr(dclass, "floatright") != NULL ||
+			strstr(dclass, "vector-user-links") != NULL ||
+			strstr(dclass, "vector-header-end") != NULL))) {
+		float_dir = 2;
+	} else if ((cfloat && strcasecmp(cfloat, "left") == 0) ||
+		(dclass && (strstr(dclass, "tleft") != NULL ||
+			strstr(dclass, "mw-halign-left") != NULL ||
+			strstr(dclass, "floatleft") != NULL ||
+			strstr(dclass, "vector-header-start") != NULL ||
+			strstr(dclass, "vector-column-start") != NULL))) {
+		float_dir = 1;
+	}
+
+	bool is_main_col = (tid == TAG_MAIN ||
+		(did != NULL && strcmp(did, "content") == 0) ||
+		(dclass != NULL && strstr(dclass, "mw-body") != NULL &&
+			strstr(dclass, "mw-body-content") == NULL &&
+			strstr(dclass, "mw-body-header") == NULL));
+
+	if (float_dir != 0) {
+		unsigned int maxw = HTMLGetMaxWidth(li, env->penv);
+		unsigned int fwidth;
+		if (dclass && strstr(dclass, "vector-header-start") != NULL)
+			fwidth = 240;
+		else if (dclass && strstr(dclass, "vector-column-start") != NULL)
+			fwidth = 190;
+		else if (dclass && strstr(dclass, "vector-header-end") != NULL)
+			fwidth = (maxw > 320) ? (maxw - 260) : maxw / 2;
+		else if (dclass && strstr(dclass, "vector-user-links") != NULL)
+			fwidth = 240;
+		else
+			fwidth = (maxw > 300) ? 260 : maxw / 2;
+
+		if (fwidth < 120) fwidth = 120;
+
+		HTMLDivFloatState *dfs = (HTMLDivFloatState *)MPCGet(li->mp, sizeof(HTMLDivFloatState));
+		dfs->flow_box = HTMLCreateFlowBox(li, env, fwidth);
+		dfs->is_floated = true;
+		HTMLSetB(dfs->flow_box, (float_dir == 2) ? BOX_FLOAT_RIGHT : BOX_FLOAT_LEFT);
+		env->closure = dfs;
+		if (dclass && strstr(dclass, "vector-header-end") != NULL)
+			env->ff = FLOW_CENTER_JUSTIFY;
+		else
+			env->ff = (float_dir == 2) ? FLOW_RIGHT_JUSTIFY : FLOW_LEFT_JUSTIFY;
+	} else if (is_main_col) {
+		/* HTMLGetMaxWidth(li, env->penv) already subtracts active left/right floats (WidthFlow)! */
+		unsigned int avail = HTMLGetMaxWidth(li, env->penv);
+		if (avail > 24) avail -= 16;
+		unsigned int col_w = (avail > 960) ? 960 : avail;
+		if (col_w < 260 && avail >= 260) col_w = avail;
+
+		HTMLDivFloatState *dfs = (HTMLDivFloatState *)MPCGet(li->mp, sizeof(HTMLDivFloatState));
+		dfs->flow_box = HTMLCreateFlowBox(li, env, col_w);
+		dfs->is_floated = false;
+		env->closure = dfs;
+		env->ff = FLOW_LEFT_JUSTIFY;
+	} else if (!env->is_inline) {
 		HTMLAddLineBreak(li, env);
+	}
 
 	dom_tagged(p, li->box, "id");
 }
 
 void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLDivFloatState *dfs = (HTMLDivFloatState *)env->closure;
 	(void)p;
+
+	if (dfs != NULL && dfs->flow_box != NULL) {
+		HTMLFinishFlowBox(li, dfs->flow_box);
+		env->closure = NULL;
+		if (env->penv != NULL) {
+			HTMLEnvAddBox(li, env->penv, dfs->flow_box);
+		}
+		if (!dfs->is_floated) {
+			HTMLAddLineBreak(li, env);
+		}
+		return;
+	}
+
 	if (!env->is_inline)
 		HTMLAddLineBreak(li, env);
 }

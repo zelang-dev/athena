@@ -524,6 +524,7 @@ bool HTMLDetailsIsClosedEnv(HTMLEnv);
 void HTMLDetailsToggle(HTMLInfo, int);
 void HTMLSummaryBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLSummaryEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLDivAddBox(HTMLInfo, HTMLEnv, HTMLBox);
 
 /*
  * table.c

@@ -156,6 +156,12 @@ void GUIDestroy(BowGUI wd) {
 		XtRemoveEventHandler(wd->vp_clip, StructureNotifyMask, False,
 			GUIViewportResizeEH, (XtPointer)wd);
 	}
+
+	if (wd->viewport != NULL && wd->viewport != wd->vp_clip) {
+		XtRemoveEventHandler(wd->viewport, StructureNotifyMask, False,
+			GUIViewportResizeEH, (XtPointer)wd);
+	}
+
 	if (wd->www != NULL) XtDestroyWidget(wd->www);
 	if (wd->resize_task != NULL) TaskRemove(wd->wc->cres, wd->resize_task);
 	memset(wd, 0, sizeof(struct BowGUIP));
@@ -205,6 +211,11 @@ BowGUI GUICreateToplevel(BowContext wc, Widget parent,
 	wd->vp_clip = XtParent(wd->www);
 	if (wd->vp_clip != NULL) {
 		XtAddEventHandler(wd->vp_clip, StructureNotifyMask, False,
+			GUIViewportResizeEH, (XtPointer)wd);
+	}
+
+	if (wd->viewport != NULL && wd->viewport != wd->vp_clip) {
+		XtAddEventHandler(wd->viewport, StructureNotifyMask, False,
 			GUIViewportResizeEH, (XtPointer)wd);
 	}
 

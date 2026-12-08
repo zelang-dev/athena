@@ -1745,14 +1745,6 @@ void ats_active(ats_t *ui) {
 					ui->av.state = STATE_STOPPED;
 				pthread_mutex_unlock(&ui->av.media_mutex);
 			}
-		} else if (ui->webview_set && ui->xev.type == ConfigureNotify
-			&& ui->xev.xconfigure.window == ui->win && ui->web->priv.inspector_window) {
-			XConfigureEvent xce = ui->xev.xconfigure;
-			if (xce.width != ui->web->width) {
-				ui->web->width = xce.width;
-				XtResizeWidget((Widget)ui->web->priv.inspector_window,
-					(ui->web->width - (40 * ui->numtools)), 20, 0);
-			}
 		}
 	}
 	XtUnrealizeWidget(ui->app->wnd);
@@ -1905,15 +1897,6 @@ int ats_handler(ats_t *ui) {
 		XtDispatchEvent(&ui->xev);
 		switch (ui->xev.type) {
 			case ConfigureNotify:
-				if (ui->webview_set && ui->xev.xconfigure.window == ui->win
-					&& ui->web->priv.inspector_window) {
-					XConfigureEvent xce = ui->xev.xconfigure;
-					if (xce.width != ui->web->width) {
-						ui->web->width = xce.width;
-						XtResizeWidget((Widget)ui->web->priv.inspector_window,
-							(ui->web->width - (40 * ui->numtools)), 20, 0);
-					}
-				}
 				break;
 			case KeyPress:
 			case KeyRelease:

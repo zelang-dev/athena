@@ -114,13 +114,14 @@ else()
 		PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 		PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
+	set(XRENDER)
 	find_package(X11 REQUIRED COMPONENTS Xmu Xt OPTIONAL_COMPONENTS XRender)
-	set(XRENDER X11::Xrender)
 	if(NOT X11_Xrender_FOUND)
-		unset(XRENDER)
 		message(STATUS "XRender not found, installation optional:
 		`sudo apt install libxrender-dev`
 		`dnf install libXrender-devel`")
+	else()
+		set(XRENDER X11::Xrender)
 	endif()
 
 	if(BUILD_NATIVE_XAW)

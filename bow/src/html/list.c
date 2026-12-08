@@ -1,23 +1,7 @@
 /*
  * list.c
  *
- * libhtml - HTML->X renderer
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ * libhtml5 - HTML->X renderer
  */
 
 
@@ -43,6 +27,7 @@ typedef struct {
 	OListType type;                  /* type for ol list */
 	int count;                       /* count for ol list */
 	int bullet_diam;                 /* cached bullet size */
+	bool is_horizontal;              /* true for flex/inline horizontal lists */
 	GList klist;                     /* list of item boxes */
 	HTMLBox lbox;                    /* list box */
 	HTMLBox ibox;                    /* item box */
@@ -54,12 +39,12 @@ typedef struct {
  * Private functions
  *
  */
-static void RenderLI _ArgProto((HTMLInfo, HTMLBox, Region));
-static void SetupList _ArgProto((HTMLInfo, HTMLBox));
-static void RenderList _ArgProto((HTMLInfo, HTMLBox, Region));
-static void DestroyList _ArgProto((HTMLInfo, HTMLBox));
-static HList *CreateList _ArgProto((HTMLInfo, HTMLEnv));
-static void OLNext _ArgProto((char *, size_t, int, OListType));
+static void RenderLI(HTMLInfo, HTMLBox, Region);
+static void SetupList(HTMLInfo, HTMLBox);
+static void RenderList(HTMLInfo, HTMLBox, Region);
+static void DestroyList(HTMLInfo, HTMLBox);
+static HList *CreateList(HTMLInfo, HTMLEnv);
+static void OLNext(char *, size_t, int, OListType);
 
 /*
  * SetupList
@@ -164,44 +149,41 @@ HTMLEnv env;
  * Public functions
  *
  */
-void
-HTMLULBegin(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+
+void HTMLULBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls;
 	XFontStruct *font;
+	char *uclass = (p != NULL) ? MLFindAttribute(p, "class") : NULL;
+	char *uid = (p != NULL) ? MLFindAttribute(p, "id") : NULL;
 
 	font = HTMLGetFont(li, env);
 
 	ls = CreateList(li, env);
 	ls->bullet_diam = font->ascent;
+	ls->is_horizontal = (env->penv != NULL && env->penv->is_flex_row) ||
+		(uclass != NULL && (strstr(uclass, "vector-menu-content-list") != NULL ||
+			strstr(uclass, "hlist") != NULL)) ||
+		(uid != NULL && strcmp(uid, "footer-places") == 0);
+	if (ls->is_horizontal) {
+		env->is_flex_row = true;
+		env->is_inline = true;
+	}
 	env->closure = ls;
-	env->ff = FLOW_LEFT_JUSTIFY;
-
-	return;
+	if (!ls->is_horizontal)
+		env->ff = FLOW_LEFT_JUSTIFY;
 }
 
-void
-HTMLListEnd(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLListEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls = (HList *)env->closure;
+	(void)p;
+
+	if (ls->is_horizontal)
+		return;
 
 	HTMLEnvAddBox(li, env->penv, ls->lbox);
-
-	return;
 }
 
-void
-HTMLOLBegin(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLOLBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls;
 	char *startstr;
 	char *variantstr;
@@ -241,20 +223,27 @@ MLElement p;
 	return;
 }
 
-void
-HTMLLIBegin(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLLIBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLBox box;
 	HList *ls;
 	char buffer[BUFSIZ];
+	(void)p;
 
 	ls = (HList *)env->penv->closure;
+	env->closure = ls;
+
+	if (ls->is_horizontal) {
+		env->is_inline = true;
+		HTMLEnv target_env = (env->penv->penv != NULL) ? env->penv->penv : env->penv;
+		if (ls->count++ > 0) {
+			HTMLBox sep = HTMLCreateTextBox(li, env, "  ", 2);
+			HTMLEnvAddBox(li, target_env, sep);
+		}
+		return;
+	}
+
 	ls->ibox = HTMLCreateFlowBox(li, env, HTMLGetMaxWidth(li, env->penv));
 	GListAddTail(ls->klist, ls->ibox);
-	env->closure = ls;
 
 	if (HTMLTagToID(env->penv->tag) == TAG_OL) {
 		OLNext(buffer, sizeof(buffer), ls->count++, ls->type);
@@ -271,17 +260,14 @@ MLElement p;
 
 	ls->tbox = HTMLCreateFlowBox(li, env,
 		HTMLGetMaxWidth(li, env->penv) - box->width);
-
-	return;
 }
 
-void
-HTMLItemEnd(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLItemEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls = (HList *)env->closure;
+	(void)p;
+
+	if (ls->is_horizontal)
+		return;
 
 	if (ls->tbox != NULL) {
 		HTMLFinishFlowBox(li, ls->tbox);
@@ -290,16 +276,9 @@ MLElement p;
 	HTMLFinishFlowBox(li, ls->ibox);
 
 	HTMLEnvAddBox(li, env->penv, ls->ibox);
-
-	return;
 }
 
-void
-HTMLDDBegin(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLDDBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls;
 	HTMLBox indent;
 
@@ -318,16 +297,9 @@ MLElement p;
 
 	ls->tbox = HTMLCreateFlowBox(li, env,
 		HTMLGetMaxWidth(li, env->penv) - indent->width);
-
-	return;
 }
 
-void
-HTMLDTBegin(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLDTBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls;
 
 	ls = (HList *)env->penv->closure;
@@ -335,30 +307,20 @@ MLElement p;
 	GListAddTail(ls->klist, ls->ibox);
 	env->closure = ls;
 	ls->tbox = NULL;              /* this is important */
-
-	return;
 }
 
-void
-HTMLDLBegin(li, env, p)
-HTMLInfo li;
-HTMLEnv env;
-MLElement p;
-{
+void HTMLDLBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HList *ls;
 
 	ls = CreateList(li, env);
 	env->closure = ls;
 	env->ff = FLOW_LEFT_JUSTIFY;
-
-	return;
 }
 
 /*
  * OLNext
  */
-static void
-OLNext(buffer, bsize, number, oltype)
+static void OLNext(buffer, bsize, number, oltype)
 char *buffer;
 size_t bsize;
 int number;
@@ -445,8 +407,7 @@ OListType oltype;
 	return;
 }
 
-bool
-HTMLListAccept(li, obj)
+bool HTMLListAccept(li, obj)
 HTMLInfo li;
 HTMLObject obj;
 {
@@ -455,8 +416,7 @@ HTMLObject obj;
 	return(true);
 }
 
-bool
-HTMLDLAccept(li, obj)
+bool HTMLDLAccept(li, obj)
 HTMLInfo li;
 HTMLObject obj;
 {
@@ -468,8 +428,7 @@ HTMLObject obj;
 	return(true);
 }
 
-HTMLInsertStatus
-HTMLLIInsert(li, env, p)
+HTMLInsertStatus HTMLLIInsert(li, env, p)
 HTMLInfo li;
 HTMLEnv env;
 MLElement p;
@@ -487,8 +446,7 @@ MLElement p;
 	return(HTMLInsertOK);
 }
 
-HTMLInsertStatus
-HTMLDDInsert(li, env, p)
+HTMLInsertStatus HTMLDDInsert(li, env, p)
 HTMLInfo li;
 HTMLEnv env;
 MLElement p;
@@ -504,8 +462,7 @@ MLElement p;
 	return(HTMLInsertOK);
 }
 
-HTMLInsertStatus
-HTMLDTInsert(li, env, p)
+HTMLInsertStatus HTMLDTInsert(li, env, p)
 HTMLInfo li;
 HTMLEnv env;
 MLElement p;
@@ -521,32 +478,34 @@ MLElement p;
 	return(HTMLInsertOK);
 }
 
-/*
- * HTMLItemAddBox
- */
-void
-HTMLItemAddBox(li, env, box)
-HTMLInfo li;
-HTMLEnv env;
-HTMLBox box;
-{
+void HTMLItemAddBox(HTMLInfo li, HTMLEnv env, HTMLBox box) {
 	HList *ls = (HList *)env->closure;
+
+	if (ls->is_horizontal) {
+		HTMLEnv target_env = (env->penv != NULL && env->penv->penv != NULL)
+			? env->penv->penv : env->penv;
+		HTMLEnvAddBox(li, target_env, box);
+		return;
+	}
 
 	if (ls->tbox != NULL) HTMLLayoutBox(li, ls->tbox, box);
 	else HTMLLayoutBox(li, ls->ibox, box);
-
-	return;
 }
 
-/*
- * HTMLListAddBox
- */
-void
-HTMLListAddBox(li, env, box)
-HTMLInfo li;
-HTMLEnv env;
-HTMLBox box;
-{
+unsigned int HTMLItemWidth(HTMLInfo li, HTMLEnv env) {
+	HList *ls = (HList *)env->closure;
+
+	if (ls->is_horizontal) {
+		HTMLEnv target_env = (env->penv != NULL && env->penv->penv != NULL)
+			? env->penv->penv : env->penv;
+		return HTMLGetMaxWidth(li, target_env);
+	}
+
+	if (ls->tbox != NULL) return(HTMLGetBoxWidth(li, ls->tbox));
+	else return(HTMLGetBoxWidth(li, ls->ibox));
+}
+
+void HTMLListAddBox(HTMLInfo li, HTMLEnv env, HTMLBox box) {
 	HList *ls = (HList *)env->closure;
 	HTMLBox parent = ls->lbox;
 
@@ -554,18 +513,4 @@ HTMLBox box;
 	parent->height += box->height;
 
 	return;
-}
-
-/*
- * HTMLItemWidth
- */
-unsigned int
-HTMLItemWidth(li, env)
-HTMLInfo li;
-HTMLEnv env;
-{
-	HList *ls = (HList *)env->closure;
-
-	if (ls->tbox != NULL) return(HTMLGetBoxWidth(li, ls->tbox));
-	else return(HTMLGetBoxWidth(li, ls->ibox));
 }
