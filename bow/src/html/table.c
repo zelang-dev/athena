@@ -117,6 +117,37 @@ static void RenderTable(HTMLInfo li, HTMLBox box, Region r) {
 		XSetForeground(li->dpy, li->gc, li->fg);
 	}
 
+	/* Fill per-cell background colors across the full cell dimensions */
+	if (li->dpy != NULL && li->win != None && li->gc != NULL) {
+		int bx = 0, by = 0;
+		for (j = 0, rs = (HRow *)GListGetHead(ts->grid); rs != NULL;
+			rs = (HRow *)GListGetNext(ts->grid), j++) {
+			if (rs->ca == NULL) { by += ts->rheight[j]; continue; }
+			bx = 0;
+			for (i = 0; i < ts->colcount; i++) {
+				if (rs->ca[i].ds != NULL && rs->ca[i].original &&
+					rs->ca[i].ds->box != NULL &&
+					rs->ca[i].ds->box->env != NULL &&
+					rs->ca[i].ds->box->env->has_bg) {
+					unsigned int cw = 0, ch = 0;
+					int k;
+					for (k = 0; k + i < ts->colcount && k < rs->ca[i].colspan; k++)
+						cw += ts->cwidth[i + k];
+					for (k = 0; k + j < ts->rowcount && k < rs->ca[i].rowspan; k++)
+						ch += ts->rheight[j + k];
+					if (cw > 0 && ch > 0) {
+						XSetForeground(li->dpy, li->gc, rs->ca[i].ds->box->env->bg);
+						XFillRectangle(li->dpy, li->win, li->gc,
+							box->x + bx, box->y + by, cw, ch);
+					}
+				}
+				bx += ts->cwidth[i];
+			}
+			by += ts->rheight[j];
+		}
+		XSetForeground(li->dpy, li->gc, li->fg);
+	}
+
 	for (c = (HTMLBox)GListGetHead(ts->klist); c != NULL;
 		c = (HTMLBox)GListGetNext(ts->klist)) {
 		HTMLRenderBox(li, r, c);

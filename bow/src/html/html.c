@@ -440,6 +440,8 @@ static bool BoxifyObject(HTMLInfo li, HTMLEnv env, HTMLObject obj) {
 			cenv->fg = env->fg;
 			cenv->has_bg = env->has_bg;
 			cenv->bg = env->bg;
+			cenv->underline = env->underline;
+			cenv->strike = env->strike;
 			cenv->anchor = env->anchor;
 			cenv->fi = HTMLDupFont(li, env->fi);
 
@@ -654,6 +656,14 @@ void HTMLStart(HTMLInfo li) {
 	li->topenv->ff = FLOW_LEFT_JUSTIFY;
 	li->topenv->anchor = NULL;
 	li->topenv->fi = HTMLDupFont(li, li->cfi);
+
+	{
+		unsigned int cur_w = 0, cur_h = 0;
+		if (li->wd != NULL && GUIGetDimensions(li->wd, &cur_w, &cur_h) == 0 && cur_w > 0) {
+			li->maxwidth = cur_w;
+			li->maxheight = cur_h;
+		}
+	}
 
 	li->firstbox = HTMLCreateFlowBox(li, li->topenv,
 		li->maxwidth - (li->lmargin + li->rmargin));

@@ -2,8 +2,6 @@
 set(TARGET_LIST
 	athena_ui
 	skeleton
-	csstest
-	html5test
 )
 
 foreach (TARGET ${TARGET_LIST})

@@ -37,7 +37,7 @@ static void DeselectTimeOut(BowTimeOut wt, void *closure) {
 
 	for (a = (HTMLAnchor)GListGetHead(li->alist); a != NULL;
 		a = (HTMLAnchor)GListGetNext(li->alist)) {
-		if (a->p == li->sa->p) {
+		if (a && a->p && li->sa && a->p == li->sa->p) {
 			HTMLClearB(a->box, BOX_SELECT);
 			HTMLRenderBox(li, NULL, a->box);
 		}

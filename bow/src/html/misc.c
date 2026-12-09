@@ -168,6 +168,56 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 			}
 		}
 	}
+
+	/* text-decoration */
+	val = HTMLGetCSSProp(li, p, "text-decoration");
+	if (val != NULL) {
+		if (strstr(val, "underline") != NULL) env->underline = true;
+		if (strstr(val, "line-through") != NULL) env->strike = true;
+		if (strcasecmp(val, "none") == 0) {
+			env->underline = false;
+			env->strike = false;
+		}
+	}
+
+	/* CSS width in px */
+	val = HTMLGetCSSProp(li, p, "width");
+	if (val != NULL && strstr(val, "px") != NULL) {
+		int w = atoi(val);
+		if (w > 0) env->css_width = w;
+	}
+
+	/* CSS border: e.g. "1px dashed #999", "2px solid blue" */
+	val = HTMLGetCSSProp(li, p, "border");
+	if (val != NULL && *val != '\0' && strcasecmp(val, "none") != 0 && strcasecmp(val, "0") != 0) {
+		int bw = 1;
+		bool dashed = false;
+		Pixel bcol = li->fg;
+		char copy[128];
+		snprintf(copy, sizeof(copy), "%s", val);
+		char *sp = copy;
+		while (*sp) {
+			while (*sp && isspace((unsigned char)*sp)) sp++;
+			if (!*sp) break;
+			char *start = sp;
+			while (*sp && !isspace((unsigned char)*sp)) sp++;
+			if (*sp) *sp++ = '\0';
+			if (isdigit((unsigned char)start[0])) {
+				int v = atoi(start);
+				if (v > 0) bw = v;
+			} else if (strcasecmp(start, "dashed") == 0 || strcasecmp(start, "dotted") == 0) {
+				dashed = true;
+			} else if (strcasecmp(start, "solid") == 0) {
+				dashed = false;
+			} else if (GUIGetNamedColor(li->wd, start, &pixel) == 0) {
+				bcol = pixel;
+			}
+		}
+		env->has_border = true;
+		env->border_dashed = dashed;
+		env->border_width = bw;
+		env->border_color = bcol;
+	}
 }
 
 HTMLFlowAlign HTMLResolveAlignment(HTMLInfo li, HTMLEnv env, MLElement p, HTMLFlowAlign default_align) {
@@ -455,7 +505,11 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		HTMLAddLineBreak(li, env);
 	}
 
-	dom_tagged(p, li->box, "id");
+	if (env->closure != NULL) {
+		HTMLDivFloatState *dfs = (HTMLDivFloatState *)env->closure;
+		if (dfs->flow_box != NULL)
+			dom_tagged(p, dfs->flow_box, "id");
+	}
 }
 
 void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
@@ -479,6 +533,12 @@ void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 }
 
 void HTMLSpanBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLTagID tid = env->tag ? HTMLTagToID(env->tag) : 0;
+	if (tid == TAG_U || tid == TAG_INS)
+		env->underline = true;
+	else if (tid == TAG_S || tid == TAG_STRIKE || tid == TAG_DEL)
+		env->strike = true;
+
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
 	env->is_flex_row = HTMLIsFlexRow(li, p);
 	if (HTMLIsBlockDisplay(li, p) && !(env->penv != NULL && env->penv->is_flex_row)) {

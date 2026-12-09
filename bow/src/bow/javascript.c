@@ -768,12 +768,19 @@ static void dispatch_mouse_event(JSContext *ctx, HtmlDom_t *target, const char *
 }
 
 void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev) {
+	unsigned long long before_hash = 0;
+	unsigned long long after_hash = 0;
+
 	(void)w;
 	(void)data;
+
+	if (!gl_ctx.ctx || !gl_ctx.dom_root)
+		return;
+
 	if (ev->type == ButtonPress) {
 		int mx = ev->xbutton.x, my = ev->xbutton.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
-		if (target && gl_ctx.ctx) {
+		if (target) {
 			dispatch_mouse_event(gl_ctx.ctx, target, "mousedown", mx, my, ev->xbutton.button);
 			if (ev->xbutton.button == Button3)
 				dispatch_mouse_event(gl_ctx.ctx, target, "contextmenu", mx, my, ev->xbutton.button);
@@ -781,39 +788,44 @@ void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev) {
 	} else if (ev->type == ButtonRelease) {
 		int mx = ev->xbutton.x, my = ev->xbutton.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
-		if (target && gl_ctx.ctx) {
+		if (target) {
+			if (gl_ctx.web && gl_ctx.web->active_html)
+				before_hash = hash_dom_snapshot(gl_ctx.web);
 			dispatch_mouse_event(gl_ctx.ctx, target, "mouseup", mx, my, ev->xbutton.button);
 			if (ev->xbutton.button == Button1)
 				dispatch_mouse_event(gl_ctx.ctx, target, "click", mx, my, ev->xbutton.button);
+			if (gl_ctx.web && gl_ctx.web->active_html && before_hash != 0) {
+				after_hash = hash_dom_snapshot(gl_ctx.web);
+				if (after_hash != 0 && after_hash != before_hash)
+					HTMLRepaintFromDOM((HTMLInfo)gl_ctx.web->active_html);
+			}
 		}
 	} else if (ev->type == MotionNotify) {
 		int mx = ev->xmotion.x, my = ev->xmotion.y;
 		HtmlDom_t *target = find_clicked_node(gl_ctx.dom_root, mx, my);
-		if (gl_ctx.ctx) {
-			/* mouseover / mouseout — dispatch when hovered node changes */
-			if (target != gl_ctx.last_hover_node) {
-				if (gl_ctx.last_hover_node)
-					dispatch_mouse_event(gl_ctx.ctx, gl_ctx.last_hover_node, "mouseout",  mx, my, 0);
-				if (target)
-					dispatch_mouse_event(gl_ctx.ctx, target, "mouseover", mx, my, 0);
-				gl_ctx.last_hover_node = target;
-			}
+		/* mouseover / mouseout — dispatch when hovered node changes */
+		if (target != gl_ctx.last_hover_node) {
+			if (gl_ctx.last_hover_node)
+				dispatch_mouse_event(gl_ctx.ctx, gl_ctx.last_hover_node, "mouseout", mx, my, 0);
+			if (target)
+				dispatch_mouse_event(gl_ctx.ctx, target, "mouseover", mx, my, 0);
+			gl_ctx.last_hover_node = target;
+		}
 
-			/* mousemove always fires on current target */
-			if (target) {
-				dispatch_mouse_event(gl_ctx.ctx, target, "mousemove", mx, my, 0);
-			} else if (gl_ctx.dom_root) {
-				/* Also bubble mousemove up to document listeners (registered on dom_root) */
-				JSValue ev_obj = JS_NewObject(gl_ctx.ctx);
-				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "type",    JS_NewString(gl_ctx.ctx, "mousemove"));
-				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "clientX", JS_NewInt32(gl_ctx.ctx, mx));
-				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "clientY", JS_NewInt32(gl_ctx.ctx, my));
-				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "pageX",   JS_NewInt32(gl_ctx.ctx, mx));
-				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "pageY",   JS_NewInt32(gl_ctx.ctx, my + gl_ctx.scroll_offset_y));
-				JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "bubbles", JS_TRUE);
-				dispatch_dom_event_internal(gl_ctx.ctx, gl_ctx.dom_root, "mousemove", ev_obj);
-				JS_FreeValue(gl_ctx.ctx, ev_obj);
-			}
+		/* mousemove always fires on current target */
+		if (target) {
+			dispatch_mouse_event(gl_ctx.ctx, target, "mousemove", mx, my, 0);
+		} else {
+			/* Also bubble mousemove up to document listeners (registered on dom_root) */
+			JSValue ev_obj = JS_NewObject(gl_ctx.ctx);
+			JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "type",    JS_NewString(gl_ctx.ctx, "mousemove"));
+			JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "clientX", JS_NewInt32(gl_ctx.ctx, mx));
+			JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "clientY", JS_NewInt32(gl_ctx.ctx, my));
+			JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "pageX",   JS_NewInt32(gl_ctx.ctx, mx));
+			JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "pageY",   JS_NewInt32(gl_ctx.ctx, my + gl_ctx.scroll_offset_y));
+			JS_SetPropertyStr(gl_ctx.ctx, ev_obj, "bubbles", JS_TRUE);
+			dispatch_dom_event_internal(gl_ctx.ctx, gl_ctx.dom_root, "mousemove", ev_obj);
+			JS_FreeValue(gl_ctx.ctx, ev_obj);
 		}
 	}
 }

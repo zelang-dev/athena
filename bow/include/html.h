@@ -146,6 +146,13 @@ struct HTMLEnvP
   Pixel             fg;                    /* resolved text foreground color */
   bool              has_bg;                /* true when CSS/bgcolor background is set */
   Pixel             bg;                    /* resolved background color */
+  bool              underline;             /* true when <u>/<ins> or text-decoration:underline */
+  bool              strike;                /* true when <s>/<strike>/<del> or line-through */
+  bool              has_border;            /* true when CSS border is set on this element */
+  bool              border_dashed;         /* true when border style is dashed/dotted */
+  int               border_width;          /* border width in pixels */
+  Pixel             border_color;          /* resolved border color */
+  int               css_width;             /* CSS width in px (>0 if set) */
   MLElement         anchor;                /* anchor to use in environment */
   HTMLFont          fi;                    /* font to use in environment */
   HTMLFlowAlign     ff;                    /* alignment in flow box */

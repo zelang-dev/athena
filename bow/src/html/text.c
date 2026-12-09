@@ -99,12 +99,21 @@ static void RenderText(HTMLInfo li, HTMLBox box, Region r) {
 			x + box->width, y + font->descent - 1);
 
 		XSetForeground(li->dpy, li->gc, li->fg);
-	} else if (box->env->has_fg) {
-		XSetForeground(li->dpy, li->gc, box->env->fg);
-		XDrawString(li->dpy, li->win, li->gc, x, y, ts->s, (int)ts->len);
-		XSetForeground(li->dpy, li->gc, li->fg);
 	} else {
+		if (box->env->has_fg)
+			XSetForeground(li->dpy, li->gc, box->env->fg);
 		XDrawString(li->dpy, li->win, li->gc, x, y, ts->s, (int)ts->len);
+		if (box->env->underline) {
+			XDrawLine(li->dpy, li->win, li->gc, x, y + 1,
+				x + box->width, y + 1);
+		}
+		if (box->env->strike) {
+			int sy = y - (font->ascent / 3);
+			XDrawLine(li->dpy, li->win, li->gc, x, sy,
+				x + box->width, sy);
+		}
+		if (box->env->has_fg)
+			XSetForeground(li->dpy, li->gc, li->fg);
 	}
 }
 
