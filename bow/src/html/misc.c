@@ -185,41 +185,27 @@ HTMLFlowAlign HTMLResolveAlignment(HTMLInfo li, HTMLEnv env, MLElement p, HTMLFl
 	}
 
 	/* 2. Check flexbox direction + justify-content / align-items */
-	char *disp = HTMLGetCSSProp(li, p, "display");
-	if (disp != NULL && (strcasecmp(disp, "flex") == 0 || strcasecmp(disp, "inline-flex") == 0)) {
+	val = HTMLGetCSSProp(li, p, "display");
+	if (val != NULL && (strcasecmp(val, "flex") == 0 || strcasecmp(val, "inline-flex") == 0)) {
 		char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
-		bool is_col = (fdir != NULL && strncasecmp(fdir, "column", 6) == 0);
+		char *fflow = HTMLGetCSSProp(li, p, "flex-flow");
+		bool is_col = (fdir != NULL && strncasecmp(fdir, "column", 6) == 0) ||
+			(fflow != NULL && strstr(fflow, "column") != NULL);
 		if (is_col) {
-			val = HTMLGetCSSProp(li, p, "align-items");
-			if (val != NULL && strcasecmp(val, "center") == 0)
+			char *aitems = HTMLGetCSSProp(li, p, "align-items");
+			if (aitems != NULL && strcasecmp(aitems, "center") == 0)
 				return(FLOW_CENTER_JUSTIFY);
-			if (val != NULL && (strcasecmp(val, "flex-end") == 0 || strcasecmp(val, "end") == 0))
-				return(FLOW_RIGHT_JUSTIFY);
 		} else {
-			/* Check flex alignment (both row justify-content and column align-items) */
-			val = HTMLGetCSSProp(li, p, "display");
-			if (val != NULL && (strcasecmp(val, "flex") == 0 || strcasecmp(val, "inline-flex") == 0)) {
-				char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
-				char *fflow = HTMLGetCSSProp(li, p, "flex-flow");
-				bool is_col = (fdir != NULL && strncasecmp(fdir, "column", 6) == 0) ||
-					(fflow != NULL && strstr(fflow, "column") != NULL);
-				if (is_col) {
-					char *aitems = HTMLGetCSSProp(li, p, "align-items");
-					if (aitems != NULL && strcasecmp(aitems, "center") == 0)
-						return(FLOW_CENTER_JUSTIFY);
-				} else {
-					val = HTMLGetCSSProp(li, p, "justify-content");
-					if (val != NULL) {
-						if (strcasecmp(val, "flex-end") == 0 || strcasecmp(val, "end") == 0 ||
-							strcasecmp(val, "right") == 0)
-							return(FLOW_RIGHT_JUSTIFY);
-						if (strcasecmp(val, "center") == 0)
-							return(FLOW_CENTER_JUSTIFY);
-						if (strcasecmp(val, "flex-start") == 0 || strcasecmp(val, "start") == 0 ||
-							strcasecmp(val, "left") == 0)
-							return(FLOW_LEFT_JUSTIFY);
-					}
-				}
+			val = HTMLGetCSSProp(li, p, "justify-content");
+			if (val != NULL) {
+				if (strcasecmp(val, "flex-end") == 0 || strcasecmp(val, "end") == 0 ||
+					strcasecmp(val, "right") == 0)
+					return(FLOW_RIGHT_JUSTIFY);
+				if (strcasecmp(val, "center") == 0)
+					return(FLOW_CENTER_JUSTIFY);
+				if (strcasecmp(val, "flex-start") == 0 || strcasecmp(val, "start") == 0 ||
+					strcasecmp(val, "left") == 0)
+					return(FLOW_LEFT_JUSTIFY);
 			}
 		}
 	}
@@ -382,7 +368,8 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	int float_dir = 0; /* 1 = left, 2 = right */
 
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
-	env->is_flex_row = HTMLIsFlexRow(li, p);
+	env->is_flex_row = HTMLIsFlexRow(li, p) ||
+		(env->penv != NULL && env->penv->is_flex_row && !HTMLIsBlockDisplay(li, p));
 	env->is_inline = HTMLIsInlineDisplay(li, p) ||
 		(env->penv != NULL && env->penv->is_flex_row);
 
@@ -454,7 +441,6 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		else
 			env->ff = (float_dir == 2) ? FLOW_RIGHT_JUSTIFY : FLOW_LEFT_JUSTIFY;
 	} else if (is_main_col) {
-		/* HTMLGetMaxWidth(li, env->penv) already subtracts active left/right floats (WidthFlow)! */
 		unsigned int avail = HTMLGetMaxWidth(li, env->penv);
 		if (avail > 24) avail -= 16;
 		unsigned int col_w = (avail > 960) ? 960 : avail;
