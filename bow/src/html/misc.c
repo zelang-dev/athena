@@ -4,21 +4,19 @@
  * libhtml5 - HTML->X renderer
  */
 
-
 #include <ctype.h>
 #include "html.h"
 
-static void RenderAnchor(HTMLInfo, HTMLBox, Region);
-
-/*
- * RenderAnchor
- */
 static void RenderAnchor(HTMLInfo li, HTMLBox box, Region r) {
 }
 
 void HTMLAnchorBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *value;
 	HTMLBox box;
+
+	if (env != NULL && env->penv != NULL && env->penv->is_flex_row) {
+		HTMLEnvAddBox(li, env->penv, HTMLCreateTextBox(li, env->penv, " ", 1));
+	}
 
 	if ((value = MLFindAttribute(p, "name")) != NULL) {
 		box = HTMLCreateBox(li, env);
@@ -309,6 +307,7 @@ void HTMLHxBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	else if (tagid == TAG_H5) HTMLSetFontScale(env->fi, 1);
 	else if (tagid == TAG_H6) HTMLSetFontScale(env->fi, 0);
 
+	env->is_inline = false;
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
 }
 
@@ -397,6 +396,8 @@ void HTMLCenterEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 typedef struct {
 	HTMLBox flow_box;
 	bool    is_floated;
+	bool    is_full_width;
+	int     pad;
 } HTMLDivFloatState;
 
 void HTMLDivAddBox(HTMLInfo li, HTMLEnv env, HTMLBox box) {
@@ -417,11 +418,48 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLTagID tid = (env->tag != NULL) ? HTMLTagToID(env->tag) : TAG_DIV;
 	int float_dir = 0; /* 1 = left, 2 = right */
 
+	/* Apply <body> CSS margin/padding so li->firstbox->width has proper page margins */
+	if (tid == TAG_BODY && li != NULL && li->firstbox != NULL) {
+		int page_pad = 0;
+		char *bp = HTMLGetCSSProp(li, p, "padding");
+		char *bm = HTMLGetCSSProp(li, p, "margin");
+		if (bp != NULL && atoi(bp) > page_pad) page_pad = atoi(bp);
+		if (bm != NULL && atoi(bm) > page_pad) page_pad = atoi(bm);
+		if (page_pad > 0 && page_pad < 80) {
+			li->lmargin = page_pad;
+			li->rmargin = page_pad;
+			li->tmargin = page_pad;
+			li->bmargin = page_pad;
+			li->firstbox->x = li->lmargin;
+			li->firstbox->y = li->tmargin;
+		}
+	}
+
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
-	env->is_flex_row = HTMLIsFlexRow(li, p) ||
-		(env->penv != NULL && env->penv->is_flex_row && !HTMLIsBlockDisplay(li, p));
-	env->is_inline = HTMLIsInlineDisplay(li, p) ||
-		(env->penv != NULL && env->penv->is_flex_row);
+	bool self_flex_row = HTMLIsFlexRow(li, p);
+	bool parent_flex_row = (env->penv != NULL && env->penv->is_flex_row);
+	env->is_flex_row = self_flex_row ||
+		(parent_flex_row && !HTMLIsBlockDisplay(li, p));
+	env->is_inline = HTMLIsInlineDisplay(li, p) || parent_flex_row;
+
+	/* Google homepage top-right bar & centered logo/search/buttons */
+	if (dclass != NULL && strstr(dclass, "LLD4me") != NULL) {
+		HTMLAddBlankLine(li, env);
+		env->ff = FLOW_CENTER_JUSTIFY;
+	}
+
+	if (dclass != NULL && (strstr(dclass, "k1zIA") != NULL || strstr(dclass, "ikrT4e") != NULL ||
+		strstr(dclass, "FPdoLc") != NULL)) {
+		env->ff = FLOW_CENTER_JUSTIFY;
+		if (strstr(dclass, "FPdoLc") != NULL) {
+			env->is_flex_row = true;
+		}
+	}
+
+	if (dclass != NULL && strstr(dclass, "Ne6nSd") != NULL) {
+		env->is_flex_row = true;
+		env->ff = FLOW_RIGHT_JUSTIFY;
+	}
 
 	if (dclass != NULL) {
 		if (strstr(dclass, "vector-header-end") != NULL ||
@@ -443,19 +481,23 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		env->is_flex_row = true;
 	}
 
-	if ((cfloat && strcasecmp(cfloat, "right") == 0) ||
+	/* Do not float Google's top-right #gb bar as a narrow 260px side-column */
+	bool is_google_gb = (did != NULL && strcmp(did, "gb") == 0) ||
+		(dclass != NULL && strstr(dclass, "gb_") != NULL);
+
+	if (!is_google_gb && ((cfloat && strcasecmp(cfloat, "right") == 0) ||
 		(dclass && (strstr(dclass, "tright") != NULL ||
 			strstr(dclass, "mw-halign-right") != NULL ||
 			strstr(dclass, "floatright") != NULL ||
 			strstr(dclass, "vector-user-links") != NULL ||
-			strstr(dclass, "vector-header-end") != NULL))) {
+			strstr(dclass, "vector-header-end") != NULL)))) {
 		float_dir = 2;
-	} else if ((cfloat && strcasecmp(cfloat, "left") == 0) ||
+	} else if (!is_google_gb && ((cfloat && strcasecmp(cfloat, "left") == 0) ||
 		(dclass && (strstr(dclass, "tleft") != NULL ||
 			strstr(dclass, "mw-halign-left") != NULL ||
 			strstr(dclass, "floatleft") != NULL ||
 			strstr(dclass, "vector-header-start") != NULL ||
-			strstr(dclass, "vector-column-start") != NULL))) {
+			strstr(dclass, "vector-column-start") != NULL)))) {
 		float_dir = 1;
 	}
 
@@ -484,6 +526,8 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		HTMLDivFloatState *dfs = (HTMLDivFloatState *)MPCGet(li->mp, sizeof(HTMLDivFloatState));
 		dfs->flow_box = HTMLCreateFlowBox(li, env, fwidth);
 		dfs->is_floated = true;
+		dfs->is_full_width = false;
+		dfs->pad = 4;
 		HTMLSetB(dfs->flow_box, (float_dir == 2) ? BOX_FLOAT_RIGHT : BOX_FLOAT_LEFT);
 		env->closure = dfs;
 		if (dclass && strstr(dclass, "vector-header-end") != NULL)
@@ -499,6 +543,8 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		HTMLDivFloatState *dfs = (HTMLDivFloatState *)MPCGet(li->mp, sizeof(HTMLDivFloatState));
 		dfs->flow_box = HTMLCreateFlowBox(li, env, col_w);
 		dfs->is_floated = false;
+		dfs->is_full_width = true;
+		dfs->pad = 0;
 		env->closure = dfs;
 		env->ff = FLOW_LEFT_JUSTIFY;
 	} else if (!env->is_inline) {
@@ -518,11 +564,26 @@ void HTMLDivEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 	if (dfs != NULL && dfs->flow_box != NULL) {
 		HTMLFinishFlowBox(li, dfs->flow_box);
+		if (dfs->pad > 0) {
+			dfs->flow_box->width += (unsigned int)(dfs->pad * 2);
+			dfs->flow_box->height += (unsigned int)(dfs->pad * 2);
+		}
+
+		if (dfs->is_full_width) {
+			unsigned int avail = HTMLGetMaxWidth(li, env->penv);
+			unsigned int target_w = (env->css_width > 0 && (unsigned int)env->css_width < avail)
+				? (unsigned int)env->css_width
+				: (avail > 4 ? avail - 2 : avail);
+			if (target_w > dfs->flow_box->width) {
+				dfs->flow_box->width = target_w - 20;
+			}
+		}
+
 		env->closure = NULL;
 		if (env->penv != NULL) {
 			HTMLEnvAddBox(li, env->penv, dfs->flow_box);
 		}
-		if (!dfs->is_floated) {
+		if (!dfs->is_floated && !env->is_inline) {
 			HTMLAddLineBreak(li, env);
 		}
 		return;

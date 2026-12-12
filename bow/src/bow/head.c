@@ -176,7 +176,9 @@ static void CreateWidgets(BowContext wc) {
 	wc->athena->app->name = wc->athena->title;
 	wc->athena->web->priv.ats = wc->athena;
 	wc->athena->web->priv.context = wc;
-	HeadLayoutToolbar(wc);
+	if (!wc->athena->webview_set || wc->athena->web->showtoolbar)
+		HeadLayoutToolbar(wc);
+
 	wc->athena->wmDeleteMessage = ats_display_wm(wc->cres->dpy, wc->athena->win, wc->athena->use_icon, NULL, NULL);
 	XtOverrideTranslations(wc->toplevel, XtParseTranslationTable("<Message>WM_PROTOCOLS: DeleteAction()"));
 }

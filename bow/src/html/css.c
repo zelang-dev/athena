@@ -1,21 +1,5 @@
 /*
  * css.c
- *
- * Copyright (c) 1998, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
 #include "Bow.h"
@@ -27,11 +11,15 @@ struct CSSPropertyP {
 	char *value;
 };
 
+#define MAX_SELECTOR_CLASSES 4
+
 struct CSSSelectorP {
 	char *tag;
 	char *id;
-	char *class;
+	char *classes[MAX_SELECTOR_CLASSES];
+	int   num_classes;
 	char *pclass;
+	bool  has_attr;
 };
 
 struct CSSRuleP {
@@ -119,11 +107,8 @@ static char *ParseToChar(char *cp, char *ep, int c, bool chkws) {
 }
 
 /*
- * ParseAt
- *
- * This is lame.  Handle @ statements later.
- *
- * Return false if @import occured.  Return true if not.
+ * ParseAt: parse rules inside @media screen / @media all / @media (min-width: ...),
+ * while skipping @media print, @keyframes, @font-face, etc.
  */
 static bool ParseAt(CSSContext css, CSSInput ci) {
 	while (ci->cp < ci->ep) {
@@ -149,6 +134,9 @@ static bool ParseAt(CSSContext css, CSSInput ci) {
  */
 static char *ParseSpace(char *s, char *e) {
 	bool sc, ec, ic;
+
+	if (s == NULL || e == NULL || s >= e)
+		return(NULL);
 
 	sc = false; /* possible start comment? */
 	ec = false; /* possible end comment? */
@@ -241,7 +229,6 @@ static CSSSelector ParseSelector2(MemPool mp, char *s, size_t slen) {
 	CSSSelector cs;
 	char *tag = NULL;
 	char *id = NULL;
-	char *class = NULL;
 	char *pclass = NULL;
 	char *ep;
 	char *t;
@@ -252,24 +239,164 @@ static CSSSelector ParseSelector2(MemPool mp, char *s, size_t slen) {
 	strncpy(t, s, slen);
 	t[slen] = '\0';
 	s = t;
+	ep = s + slen;
 
-	if (*s == '#') id = s + 1;
-	else if (*s == '.') class = s + 1;
-	else if (*s == ':') pclass = s + 1;
-	else {
-		tag = s;
-		ep = s + slen;
-		while (s < ep) {
-			if (*s == '#') { id = s + 1; *s = '\0'; break; } else if (*s == '.') { class = s + 1; *s = '\0'; break; } else if (*s == ':') { pclass = s + 1; *s = '\0'; break; } else s++;
+	if (*s != '#' && *s != '.' && *s != ':' && *s != '[') {
+		if (*s != '*')
+			tag = s;
+		while (s < ep && *s != '#' && *s != '.' && *s != ':' && *s != '[')
+			s++;
+	}
+
+	while (s < ep) {
+		char kind = *s;
+		*s++ = '\0';
+		if (kind == '[') {
+			cs->has_attr = true;
+			while (s < ep && *s != ']') s++;
+			if (s < ep) *s++ = '\0';
+			continue;
 		}
+
+		char *val = s;
+		while (s < ep && *s != '#' && *s != '.' && *s != ':' && *s != '[')
+			s++;
+		if (kind == '#') id = val;
+		else if (kind == '.' && cs->num_classes < MAX_SELECTOR_CLASSES)
+			cs->classes[cs->num_classes++] = val;
+		else if (kind == ':') pclass = val;
 	}
 
 	cs->tag = tag;
 	cs->id = id;
-	cs->class = class;
 	cs->pclass = pclass;
 
 	return(cs);
+}
+
+static bool class_token_match(const char *attr_classes, const char *target_class) {
+	size_t tlen;
+	const char *p;
+	if (!attr_classes || !target_class || !*target_class)
+		return false;
+	tlen = strlen(target_class);
+	p = attr_classes;
+	while (*p) {
+		while (*p && isspace8(*p)) p++;
+		if (!*p) break;
+		const char *end = p;
+		while (*end && !isspace8(*end)) end++;
+		if ((size_t)(end - p) == tlen && strncasecmp(p, target_class, tlen) == 0)
+			return true;
+		p = end;
+	}
+	return false;
+}
+
+static bool SelectorSingleMatch(CSSSelector rule_sel, CSSSelector elem_sel) {
+	int i;
+	if (!rule_sel || !elem_sel)
+		return false;
+	if (rule_sel->has_attr)
+		return false;
+	if (rule_sel->tag != NULL && scompare(elem_sel->tag, rule_sel->tag) != 0)
+		return false;
+	if (rule_sel->id != NULL && scompare(elem_sel->id, rule_sel->id) != 0)
+		return false;
+	for (i = 0; i < rule_sel->num_classes; i++) {
+		const char *elem_cls = (elem_sel->num_classes > 0) ? elem_sel->classes[0] : NULL;
+		if (!class_token_match(elem_cls, rule_sel->classes[i]))
+			return false;
+	}
+	if (rule_sel->pclass != NULL) {
+		if (strcasecmp(rule_sel->pclass, "hover") == 0 ||
+			strcasecmp(rule_sel->pclass, "focus") == 0 ||
+			strcasecmp(rule_sel->pclass, "active") == 0 ||
+			strcasecmp(rule_sel->pclass, "before") == 0 ||
+			strcasecmp(rule_sel->pclass, "after") == 0)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * slist1: rule selector chain (outermost ancestor at head -> target element at tail)
+ * slist2: li->selectors stack (target element at head -> outermost ancestor at tail)
+ */
+static bool SelectorListMatch(GList slist1, GList slist2) {
+	CSSSelector r_tail, e_head;
+	if (slist1 == NULL || slist2 == NULL)
+		return false;
+
+	r_tail = (CSSSelector)GListGetTail(slist1);
+	e_head = (CSSSelector)GListGetHead(slist2);
+	if (!SelectorSingleMatch(r_tail, e_head))
+		return false;
+
+	/* Walk backwards through remaining rule ancestors and match against ancestor stack */
+	CSSSelector r_cur = (CSSSelector)GListGetPrev(slist1);
+	CSSSelector e_cur = (CSSSelector)GListGetNext(slist2);
+	while (r_cur != NULL) {
+		bool found = false;
+		while (e_cur != NULL) {
+			if (SelectorSingleMatch(r_cur, e_cur)) {
+				found = true;
+				e_cur = (CSSSelector)GListGetNext(slist2);
+				break;
+			}
+			e_cur = (CSSSelector)GListGetNext(slist2);
+		}
+		if (!found)
+			return false;
+		r_cur = (CSSSelector)GListGetPrev(slist1);
+	}
+
+	return true;
+}
+
+static int SelectorListSpecificity(GList slist) {
+	CSSSelector cs;
+	int score = 0;
+	for (cs = (CSSSelector)GListGetHead(slist); cs != NULL;
+		cs = (CSSSelector)GListGetNext(slist)) {
+		if (cs->id != NULL) score += 100;
+		score += cs->num_classes * 10;
+		if (cs->pclass != NULL) score += 10;
+		if (cs->tag != NULL) score += 1;
+	}
+	return score;
+}
+
+/*
+ * CSSFindProperty: evaluate cascade so later matching rules override earlier ones.
+ */
+char *CSSFindProperty(CSSContext css, GList selectors, char *name) {
+	CSSProperty p;
+	GList xlist;
+	char *best_val = NULL;
+	int best_spec = -1;
+
+	if (css == NULL || selectors == NULL || name == NULL)
+		return NULL;
+
+	for (p = (CSSProperty)GListGetHead(css->props); p != NULL;
+		p = (CSSProperty)GListGetNext(css->props)) {
+		if (scompare(p->name, name) == 0 && p->cr != NULL) {
+			for (xlist = (GList)GListGetHead(p->cr->selectors); xlist != NULL;
+				xlist = (GList)GListGetNext(p->cr->selectors)) {
+				if (SelectorListMatch(xlist, selectors)) {
+					int spec = SelectorListSpecificity(xlist);
+					if (spec >= best_spec) {
+						best_spec = spec;
+						best_val = p->value;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	return best_val;
 }
 
 static GList ParseSelector1(MemPool mp, char *s, size_t slen) {
@@ -479,90 +606,22 @@ void CSSAppendBuffer(CSSContext css, char *b, size_t blen) {
 	ParseCSS(css);
 }
 
-/*
- * CSSDestroyContext
- */
 void CSSDestroyContext(CSSContext css) {
 	MPDestroy(css->mp);
 }
 
-static bool SelectorListMatch(GList slist1, GList slist2) {
-	CSSSelector cs, ncs;
-	if (slist1 == NULL || slist2 == NULL) return(false);
-
-	/*
-	 * slist1 is the selector chain from the CSS rule (e.g. "div" or ".center" or "div p")
-	 * slist2 is the element selector stack
-	 */
-	for (cs = (CSSSelector)GListGetHead(slist1),
-		ncs = (CSSSelector)GListGetHead(slist2);
-		cs != NULL && ncs != NULL;
-		cs = (CSSSelector)GListGetNext(slist1),
-		ncs = (CSSSelector)GListGetNext(slist2)) {
-		if (cs->tag != NULL && scompare(ncs->tag, cs->tag) != 0) return(false);
-		if (cs->id != NULL && scompare(ncs->id, cs->id) != 0) return(false);
-		if (cs->class != NULL) {
-			if (ncs->class == NULL) return(false);
-			if (scompare(ncs->class, cs->class) != 0 &&
-				strstr(ncs->class, cs->class) == NULL) return(false);
-		}
-		if (cs->pclass != NULL && scompare(ncs->pclass, cs->pclass) != 0) return(false);
-	}
-
-	if (cs != NULL) return(false);
-
-	return(true);
-}
-
-/*
- * CSSCreateSelector
- */
 CSSSelector CSSCreateSelector(MemPool mp) {
 	return((CSSSelector)MPCGet(mp, sizeof(struct CSSSelectorP)));
 }
 
-/*
- * CSSSetSelector
- */
 void CSSSetSelector(CSSSelector cs, char *tag, char *id, char *class, char *pclass) {
 	cs->tag = tag;
 	cs->id = id;
-	cs->class = class;
-	cs->pclass = pclass;
-}
-
-/*
- * CSSFindProperty
- */
-char *CSSFindProperty(CSSContext css, GList selectors, char *name) {
-	CSSProperty p;
-	GList slist, xlist;
-	CSSSelector h;
-
-	if (css == NULL || selectors == NULL || name == NULL) return(NULL);
-
-	if ((h = GListGetHead(selectors)) != GListGetTail(selectors)) {
-		slist = GListCreate();
-		GListAddHead(slist, h);
-	} else slist = NULL;
-
-	for (p = (CSSProperty)GListGetHead(css->props); p != NULL;
-		p = (CSSProperty)GListGetNext(css->props)) {
-		if (scompare(p->name, name) == 0 && p->cr != NULL) {
-			for (xlist = (GList)GListGetHead(p->cr->selectors); xlist != NULL;
-				xlist = (GList)GListGetNext(p->cr->selectors)) {
-				if ((slist != NULL && SelectorListMatch(xlist, slist)) ||
-					SelectorListMatch(xlist, selectors)) {
-					if (slist != NULL) GListDestroy(slist);
-					return(p->value);
-				}
-			}
-		}
+	cs->num_classes = 0;
+	if (class != NULL && *class != '\0') {
+		cs->classes[cs->num_classes++] = class;
 	}
-
-	if (slist != NULL) GListDestroy(slist);
-
-	return(NULL);
+	cs->pclass = pclass;
 }
 
 /*
@@ -603,9 +662,6 @@ char *CSSGetInlineProperty(const char *style, const char *name) {
 	return(NULL);
 }
 
-/*
- * CSSPrintSelectorList
- */
 void CSSPrintSelectorList(GList slist) {
 	CSSSelector s;
 
@@ -613,15 +669,15 @@ void CSSPrintSelectorList(GList slist) {
 		s = (CSSSelector)GListGetNext(slist)) {
 		if (s->tag != NULL) fprintf(stderr, "%s ", s->tag);
 		if (s->id != NULL) fprintf(stderr, "%s ", s->id);
-		if (s->class != NULL) fprintf(stderr, "%s ", s->class);
+		if (s && s->classes[0] != NULL) fprintf(stderr, "%s ", s->classes[0]);
+		if (s && s->classes[1] != NULL) fprintf(stderr, "%s ", s->classes[1]);
+		if (s && s->classes[2] != NULL) fprintf(stderr, "%s ", s->classes[2]);
+		if (s && s->classes[3] != NULL) fprintf(stderr, "%s ", s->classes[3]);
 		if (s->pclass != NULL) fprintf(stderr, "%s ", s->pclass);
 		fprintf(stderr, "\n");
 	}
 }
 
-/*
- * CSSPrint
- */
 void CSSPrint(CSSContext css) {
 	CSSRule cr;
 	CSSSelector cs;

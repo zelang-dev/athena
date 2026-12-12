@@ -334,11 +334,6 @@ static void bow_engine_html5_pipeline(MLState hs, bow_t web,
 		qjs_fire_onload(web);
 		if (web->qjs)
 			web->qjs->in_initial_scripts = false;
-
-		/* If onload / DOMContentLoaded mutated the DOM, repaint once */
-		if (web->active_html) {
-			HTMLRepaintFromDOM((HTMLInfo)web->active_html);
-		}
 	}
 
 	/* Cleanup: keep dom alive if bound to web->qjs->dom_root for live JS */
@@ -525,4 +520,12 @@ char *bow_engine_get_dom_snapshot(bow_t web)
 		return NULL;
 
 	return bow_engine_dom_to_html(web->qjs->dom_root);
+}
+
+void bow_engine_load_url(bow_t web, const char *url) {
+	if (web && web->ats && url != NULL && url[0] != '\0') {
+		BowContext wc = web->ats->web->priv.context;
+		if (wc) {
+			StackOpen(wc->tstack, RequestCreate(web, (char *)url, NULL));}
+	}
 }

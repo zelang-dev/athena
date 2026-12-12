@@ -196,6 +196,14 @@ void bow_engine_inject_html(MLState hs, bow_t web, const char *html);
 char *bow_engine_get_dom_snapshot(bow_t web);
 
 /*
+ * Creates a request and navigate to location.
+ *
+ * If URL is relative then it is assumed to
+ * be a domain-name which is transformed to http://domain-name/.
+ */
+void bow_engine_load_url(bow_t web, const char *url);
+
+/*
  * WebView API: set the local directory used to resolve relative
  * subresources (e.g., <img src="logo.png">) inside data: documents.
  * Pass NULL to fall back to the process current working directory.

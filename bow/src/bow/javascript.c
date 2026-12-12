@@ -884,7 +884,11 @@ static void qjs_xt_timeout_cb(XtPointer client_data, XtIntervalId *id) {
 	td->active = false;
 
 	if (td->web && td->web->qjs && td->web->qjs->ctx) {
+		unsigned long long before_hash = 0;
 		ctx = td->web->qjs->ctx;
+		if (td->web->active_html && !((HTMLInfo)td->web->active_html)->is_repainting)
+			before_hash = hash_dom_snapshot(td->web);
+
 		if (td->repeat && td->web->appcon) {
 			JSValue cb_dup = JS_DupValue(ctx, td->callback);
 			td->active = true;
@@ -915,6 +919,14 @@ static void qjs_xt_timeout_cb(XtPointer client_data, XtIntervalId *id) {
 		}
 		while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &pctx) > 0)
 			;
+
+		if (td->web && td->web->active_html && before_hash != 0 &&
+			!((HTMLInfo)td->web->active_html)->is_repainting) {
+			unsigned long long after_hash = hash_dom_snapshot(td->web);
+			if (after_hash != 0 && after_hash != before_hash) {
+				HTMLRepaintFromDOM((HTMLInfo)td->web->active_html);
+			}
+		}
 	} else {
 		qjs_unlink_timer(td);
 		free(td);
@@ -998,6 +1010,7 @@ void qjs_fire_onload(bow_t web) {
 	JSContext *ctx;
 	JSValue global, onload_fn, ret;
 	JSContext *pctx;
+	unsigned long long before_hash = hash_dom_snapshot(web);
 
 	if (!web || !web->qjs || !web->qjs->ctx)
 		return;
@@ -1070,6 +1083,13 @@ void qjs_fire_onload(bow_t web) {
 
 	while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &pctx) > 0)
 		;
+
+	if (web && web->active_html && before_hash != 0 && !((HTMLInfo)web->active_html)->is_repainting) {
+		unsigned long long after_hash = hash_dom_snapshot(web);
+		if (after_hash != 0 && after_hash != before_hash) {
+			HTMLRepaintFromDOM((HTMLInfo)web->active_html);
+		}
+	}
 }
 
 #if defined(USE_QUICKJS_NG) || defined(QUICKJS_NG)
@@ -2969,6 +2989,25 @@ static void qjs_sync_location(bow_t web, const char *url) {
 	JS_FreeValue(ctx, global);
 }
 
+static JSValue js_location_navigate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	bow_t web = (bow_t)JS_GetContextOpaque(ctx);
+	const char *url;
+	(void)this_val;
+
+	if (argc < 1 || !web)
+		return JS_UNDEFINED;
+
+	url = JS_ToCString(ctx, argv[0]);
+	if (url && *url && strcmp(url, "about:blank") != 0) {
+		bow_engine_load_url(web, url);
+	}
+
+	if (url)
+		JS_FreeCString(ctx, url);
+
+	return JS_UNDEFINED;
+}
+
 static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 	static const char *bootstrap_js =
 		"(function(g) {\n"
@@ -3001,23 +3040,67 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"      sendBeacon: function() { return true; }\n"
 		"    };\n"
 		"  }\n"
-		"  if (!g.location) {\n"
-		"    g.location = {\n"
-		"      href: 'about:blank',\n"
-		"      protocol: 'about:',\n"
-		"      host: '',\n"
-		"      hostname: '',\n"
-		"      port: '',\n"
-		"      pathname: 'blank',\n"
-		"      search: '',\n"
-		"      hash: '',\n"
-		"      origin: 'null',\n"
-		"      assign: function(u) { this.href = String(u); },\n"
-		"      replace: function(u) { this.href = String(u); },\n"
-		"      reload: function() {},\n"
-		"      toString: function() { return this.href; }\n"
-		"    };\n"
-		"  }\n"
+		"if (!g.location) {\n"
+		"   var _locState = {\n"
+		"   href: 'about:blank',\n"
+		"   protocol: 'about:',\n"
+		"   host: '',\n"
+		"   hostname: '',\n"
+		"   port: '',\n"
+		"   pathname: 'blank',\n"
+		"   search: '',\n"
+		"   hash: '',\n"
+		"   origin: 'null'\n"
+		" };\n"
+		" function _navTo(u) {\n"
+		"   var target = String(u || '');\n"
+		"   if (!target || target === _locState.href) return;\n"
+		"   if (target[0] === '/' && _locState.origin && _locState.origin !== 'null') {\n"
+		"     target = _locState.origin + target;\n"
+		"   }\n"
+		"   _locState.href = target;\n"
+		"   if (typeof g._bowNavigate === 'function') g._bowNavigate(target);\n"
+		" }\n"
+		" g.location = new Proxy(_locState, {\n"
+		"   set: function(t, k, v) {\n"
+		"     if (k === 'href') { _navTo(v); return true; }\n"
+		"     t[k] = String(v);\n"
+		"     return true;\n"
+		"   },\n"
+		"   get: function(t, k) {\n"
+		"     if (k === 'assign' || k === 'replace') return function(u) { _navTo(u); };\n"
+		"     if (k === 'reload') return function() { if (typeof g._bowNavigate === 'function') g._bowNavigate(t.href); };\n"
+		"     if (k === 'toString') return function() { return t.href; };\n"
+		"     return t[k];\n"
+		"   }\n"
+		" });\n"
+		"}\n"
+		"if (!g.trustedTypes) {\n"
+		" g.trustedTypes = {\n"
+		"   emptyHTML: '',\n"
+		"   emptyScript: '',\n"
+		"   createPolicy: function(name, rules) {\n"
+		"     return {\n"
+		"       name: String(name || 'default'),\n"
+		"       createHTML: function(s) { return rules && rules.createHTML ? rules.createHTML(s) : String(s); },\n"
+		"       createScript: function(s) { return rules && rules.createScript ? rules.createScript(s) : String(s); },\n"
+		"       createScriptURL: function(s) { return rules && rules.createScriptURL ? rules.createScriptURL(s) : String(s); }\n"
+		"     };\n"
+		"   }\n"
+		" };\n"
+		"}\n"
+		"if (!g.getSelection) {\n"
+		" g.getSelection = function() {\n"
+		"   return { rangeCount: 0, removeAllRanges: function() {}, addRange: function() {}, toString: function() { return ''; } };\n"
+		" };\n"
+		"}\n"
+		"if (doc && typeof doc.createEvent !== 'function') {\n"
+		" doc.createEvent = function(type) {\n"
+		"   var ev = new g.Event(type || 'Event');\n"
+		"   ev.initEvent = function(t, b, c) { ev.type = t; ev.bubbles = !!b; ev.cancelable = !!c; };\n"
+		"   return ev;\n"
+		" };\n"
+		"}\n"
 		"  if (!g.history) {\n"
 		"    g.history = {\n"
 		"      length: 1,\n"
@@ -3284,6 +3367,8 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		return;
 
 	JSValue global = JS_GetGlobalObject(ctx);
+	JS_SetPropertyStr(ctx, global, "_bowNavigate",
+		JS_NewCFunction(ctx, js_location_navigate, "_bowNavigate", 1));
 	JS_SetPropertyStr(ctx, global, "clearTimeout",
 		JS_NewCFunction(ctx, js_global_clear_timer, "clearTimeout", 1));
 	JS_SetPropertyStr(ctx, global, "setInterval",
