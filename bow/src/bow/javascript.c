@@ -6,8 +6,19 @@
 
 static Bow_QJS gl_ctx = {0};
 static volatile bool g_run_pipeline = true;
+static volatile bool g_run_pipeline_shutdown = false;
 static jsMessage_cb g_js_msg_cb = NULL;
 static void *g_js_msg_closure = NULL;
+
+void qjs_clear_dom_root_if_matches(bow_t web, HtmlDom_t *dom) {
+	Bow_QJS *q = (web && web->qjs) ? web->qjs : &gl_ctx;
+	if (q && q->dom_root == dom) {
+		q->dom_root = NULL;
+	}
+	if (gl_ctx.dom_root == dom) {
+		gl_ctx.dom_root = NULL;
+	}
+}
 
 /* Forward declarations */
 typedef JSValue(*JSGetterFunc)(JSContext *ctx, JSValueConst this_val);
@@ -78,6 +89,56 @@ static JSValue js_bow_post_message(JSContext *ctx, JSValueConst this_val, int ar
 	return JS_UNDEFINED;
 }
 
+static void qjs_detach_dom_wrappers_recursive(JSContext *ctx, HtmlDom_t *node) {
+	if (!node)
+		return;
+	if (ctx && node->js_object && !JS_IsUndefined(node->js_object)) {
+		JS_SetOpaque(node->js_object, NULL);
+		JS_FreeValue(ctx, node->js_object);
+		node->js_object = JS_UNDEFINED;
+	}
+	HtmlDom_t *child;
+	for (child = node->first_child; child; child = child->next_sibling) {
+		qjs_detach_dom_wrappers_recursive(ctx, child);
+	}
+}
+
+void qjs_replace_dom_root(bow_t web, HtmlDom_t *new_root) {
+	Bow_QJS *q = (web && web->qjs) ? web->qjs : &gl_ctx;
+	JSContext *ctx = q->ctx ? q->ctx : gl_ctx.ctx;
+	HtmlDom_t *old_root = q->dom_root;
+
+	if (old_root == new_root) {
+		gl_ctx.dom_root = new_root;
+		return;
+	}
+
+	/* Stop stale timers and clear per-page window listeners before swapping DOM */
+	if (ctx) {
+		qjs_free_timers(ctx);
+		JSValue g = JS_GetGlobalObject(ctx);
+		if (!JS_IsException(g)) {
+			JSValue empty_map = JS_NewObject(ctx);
+			if (!JS_IsException(empty_map))
+				JS_SetPropertyStr(ctx, g, "_winListeners", empty_map);
+			JSValue doc = JS_GetPropertyStr(ctx, g, "document");
+			if (JS_IsObject(doc))
+				JS_SetOpaque(doc, new_root);
+			JS_FreeValue(ctx, doc);
+			JS_FreeValue(ctx, g);
+		}
+	}
+
+	q->dom_root = new_root;
+	gl_ctx.dom_root = new_root;
+
+	if (old_root) {
+		/* Detach any JS wrappers holding raw pointers into old_root before freeing */
+		qjs_detach_dom_wrappers_recursive(ctx, old_root);
+		dom_free(old_root);
+	}
+}
+
 /* Bind an externally parsed HtmlDom_t tree as the active document root */
 void qjs_bind_dom(bow_t web, HtmlDom_t *dom) {
 	const char *active_url = NULL;
@@ -140,8 +201,8 @@ void bow_reEval_js(bow_t web, const char *script) {
 	after_hash = hash_dom_snapshot(web);
 
 	if (before_hash != 0 && after_hash != 0 && before_hash != after_hash) {
-		if (web->active_html != NULL) {
-			HTMLRepaintFromDOM((HTMLInfo)web->active_html);
+		if (web->active_html != NULL && !((HTMLInfo)web->active_html)->is_repainting) {
+			HTMLScheduleRepaintFromDOM((HTMLInfo)web->active_html);
 		}
 	}
 }
@@ -217,6 +278,10 @@ static void qjs_break_global_cycles(JSContext *ctx) {
 		"      delete g.document.location;\n"
 		"      delete g.document.activeElement;\n"
 		"    }\n"
+		"  if (g._winListeners) {\n"
+		"    for (var k in g._winListeners) { g._winListeners[k] = []; }\n"
+		"    delete g._winListeners;\n"
+		"  }\n"
 		"    delete g.window;\n"
 		"    delete g.self;\n"
 		"    delete g.top;\n"
@@ -244,7 +309,9 @@ static void qjs_break_global_cycles(JSContext *ctx) {
 
 void qjs_exit(void) {
 	g_run_pipeline = false;
-	usleep(50000); /* Allow async threads to exit gracefully */
+	/* Allow async threads to exit gracefully */
+	while (!g_run_pipeline_shutdown)
+		usleep(1000);
 
 	if (gl_ctx.task_queue) {
 		pthread_mutex_lock(&gl_ctx.task_mutex);
@@ -317,7 +384,6 @@ void qjs_exit(void) {
 			JS_FreeValue(gl_ctx.ctx, gl_ctx.js_this);
 			gl_ctx.js_this = JS_UNDEFINED;
 		}
-		JS_RunGC(gl_ctx.rt);
 		js_std_free_handlers(gl_ctx.rt);
 		JS_FreeContext(gl_ctx.ctx);
 		JS_RunGC(gl_ctx.rt);
@@ -508,6 +574,7 @@ static void *js_async_pipeline(void *arg) {
 		}
 	}
 
+	g_run_pipeline_shutdown = true;
 	return NULL;
 }
 
@@ -796,8 +863,9 @@ void qjs_mouse_event(Widget w, XtPointer data, XEvent *ev) {
 				dispatch_mouse_event(gl_ctx.ctx, target, "click", mx, my, ev->xbutton.button);
 			if (gl_ctx.web && gl_ctx.web->active_html && before_hash != 0) {
 				after_hash = hash_dom_snapshot(gl_ctx.web);
-				if (after_hash != 0 && after_hash != before_hash)
-					HTMLRepaintFromDOM((HTMLInfo)gl_ctx.web->active_html);
+				if (after_hash != 0 && after_hash != before_hash
+					&& !((HTMLInfo)gl_ctx.web->active_html)->is_repainting)
+					HTMLScheduleRepaintFromDOM((HTMLInfo)gl_ctx.web->active_html);
 			}
 		}
 	} else if (ev->type == MotionNotify) {
@@ -872,6 +940,16 @@ static void qjs_free_timers(JSContext *ctx) {
 	}
 }
 
+static bool qjs_timer_html_ready(bow_t web) {
+	if (!web || !web->qjs || !web->qjs->ctx || web->qjs != &gl_ctx)
+		return false;
+	if (!web->active_html)
+		return false;
+	/* Ensure active_html is readable; guard against NULL/stale struct fields */
+	HTMLInfo hinfo = (HTMLInfo)web->active_html;
+	return !hinfo->is_repainting;
+}
+
 static void qjs_xt_timeout_cb(XtPointer client_data, XtIntervalId *id) {
 	QJSTimerData *td = (QJSTimerData *)client_data;
 	JSContext *ctx;
@@ -881,18 +959,19 @@ static void qjs_xt_timeout_cb(XtPointer client_data, XtIntervalId *id) {
 	if (!td)
 		return;
 
+	bow_t tweb = td->web;
 	td->active = false;
 
-	if (td->web && td->web->qjs && td->web->qjs->ctx) {
+	if (tweb && tweb->qjs && tweb->qjs->ctx) {
 		unsigned long long before_hash = 0;
-		ctx = td->web->qjs->ctx;
-		if (td->web->active_html && !((HTMLInfo)td->web->active_html)->is_repainting)
-			before_hash = hash_dom_snapshot(td->web);
+		ctx = tweb->qjs->ctx;
+		if (tweb->active_html && qjs_timer_html_ready(tweb))
+			before_hash = hash_dom_snapshot(tweb);
 
-		if (td->repeat && td->web->appcon) {
+		if (td->repeat && tweb->appcon) {
 			JSValue cb_dup = JS_DupValue(ctx, td->callback);
 			td->active = true;
-			td->tid = XtAppAddTimeOut(td->web->appcon, td->delay_ms, qjs_xt_timeout_cb, td);
+			td->tid = XtAppAddTimeOut(tweb->appcon, td->delay_ms, qjs_xt_timeout_cb, td);
 
 			if (!JS_IsUndefined(cb_dup) && !JS_IsNull(cb_dup)) {
 				JSValue ret = JS_Call(ctx, cb_dup, JS_UNDEFINED, 0, NULL);
@@ -920,11 +999,11 @@ static void qjs_xt_timeout_cb(XtPointer client_data, XtIntervalId *id) {
 		while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &pctx) > 0)
 			;
 
-		if (td->web && td->web->active_html && before_hash != 0 &&
-			!((HTMLInfo)td->web->active_html)->is_repainting) {
+		if (tweb && tweb->active_html && before_hash != 0
+			&& qjs_timer_html_ready(td->web)) {
 			unsigned long long after_hash = hash_dom_snapshot(td->web);
 			if (after_hash != 0 && after_hash != before_hash) {
-				HTMLRepaintFromDOM((HTMLInfo)td->web->active_html);
+				HTMLScheduleRepaintFromDOM((HTMLInfo)tweb->active_html);
 			}
 		}
 	} else {
@@ -1087,7 +1166,7 @@ void qjs_fire_onload(bow_t web) {
 	if (web && web->active_html && before_hash != 0 && !((HTMLInfo)web->active_html)->is_repainting) {
 		unsigned long long after_hash = hash_dom_snapshot(web);
 		if (after_hash != 0 && after_hash != before_hash) {
-			HTMLRepaintFromDOM((HTMLInfo)web->active_html);
+			HTMLScheduleRepaintFromDOM((HTMLInfo)web->active_html);
 		}
 	}
 }
@@ -3012,6 +3091,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 	static const char *bootstrap_js =
 		"(function(g) {\n"
 		"  g.self = g;\n"
+		"  g.window = g;\n"
 		"  g.top = g;\n"
 		"  g.parent = g;\n"
 		"  g.frames = g;\n"
@@ -3020,15 +3100,26 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"  if (typeof g.outerWidth !== 'number') g.outerWidth = 1024;\n"
 		"  if (typeof g.outerHeight !== 'number') g.outerHeight = 768;\n"
 		"  if (typeof g.devicePixelRatio !== 'number') g.devicePixelRatio = 1;\n"
+		"  if (typeof g.scrollX !== 'number') g.scrollX = 0;\n"
+		"  if (typeof g.scrollY !== 'number') g.scrollY = 0;\n"
+		"  if (typeof g.pageXOffset !== 'number') g.pageXOffset = 0;\n"
+		"  if (typeof g.pageYOffset !== 'number') g.pageYOffset = 0;\n"
+		"  if (typeof g.scrollTo !== 'function') g.scrollTo = function(x, y) { if (typeof x === 'object' && x) { g.scrollX = g.pageXOffset = Number(x.left || 0); g.scrollY = g.pageYOffset = Number(x.top || 0); } else { if (typeof x === 'number') g.scrollX = g.pageXOffset = x; if (typeof y === 'number') g.scrollY = g.pageYOffset = y; } };\n"
+		"  if (typeof g.scroll !== 'function') g.scroll = g.scrollTo;\n"
+		"  if (typeof g.scrollBy !== 'function') g.scrollBy = function(x, y) { if (typeof x === 'object' && x) { g.scrollTo(g.scrollX + Number(x.left || 0), g.scrollY + Number(x.top || 0)); } else { g.scrollTo(g.scrollX + Number(x || 0), g.scrollY + Number(y || 0)); } };\n"
+		"  if (typeof g.focus !== 'function') g.focus = function() {};\n"
+		"  if (typeof g.blur !== 'function') g.blur = function() {};\n"
+		"  if (typeof g.postMessage !== 'function') g.postMessage = function() {};\n"
 		"  if (!g.navigator) {\n"
 		"    g.navigator = {\n"
-		"      userAgent: 'Bow/"BOW_VERSION" (X11; "USE_PLATFORM_ARH") Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36',\n"
+		"      userAgent: 'Bow/"BOW_VERSION" (X11; "USE_PLATFORM_ARH") Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',\n"
 		"      appName: 'Netscape',\n"
 		"      appVersion: '5.0 (X11)',\n"
 		"      platform: '"USE_PLATFORM_ARH"',\n"
 		"      language: 'en-US',\n"
 		"      languages: ['en-US', 'en'],\n"
 		"      cookieEnabled: true,\n"
+		"      webdriver: false,\n"
 		"      onLine: true,\n"
 		"      vendor: 'Bow',\n"
 		"      product: 'Gecko',\n"
@@ -3040,67 +3131,185 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"      sendBeacon: function() { return true; }\n"
 		"    };\n"
 		"  }\n"
-		"if (!g.location) {\n"
-		"   var _locState = {\n"
-		"   href: 'about:blank',\n"
-		"   protocol: 'about:',\n"
-		"   host: '',\n"
-		"   hostname: '',\n"
-		"   port: '',\n"
-		"   pathname: 'blank',\n"
-		"   search: '',\n"
-		"   hash: '',\n"
-		"   origin: 'null'\n"
-		" };\n"
-		" function _navTo(u) {\n"
-		"   var target = String(u || '');\n"
-		"   if (!target || target === _locState.href) return;\n"
-		"   if (target[0] === '/' && _locState.origin && _locState.origin !== 'null') {\n"
-		"     target = _locState.origin + target;\n"
-		"   }\n"
-		"   _locState.href = target;\n"
-		"   if (typeof g._bowNavigate === 'function') g._bowNavigate(target);\n"
-		" }\n"
-		" g.location = new Proxy(_locState, {\n"
-		"   set: function(t, k, v) {\n"
-		"     if (k === 'href') { _navTo(v); return true; }\n"
-		"     t[k] = String(v);\n"
-		"     return true;\n"
-		"   },\n"
-		"   get: function(t, k) {\n"
-		"     if (k === 'assign' || k === 'replace') return function(u) { _navTo(u); };\n"
-		"     if (k === 'reload') return function() { if (typeof g._bowNavigate === 'function') g._bowNavigate(t.href); };\n"
-		"     if (k === 'toString') return function() { return t.href; };\n"
-		"     return t[k];\n"
-		"   }\n"
-		" });\n"
-		"}\n"
-		"if (!g.trustedTypes) {\n"
-		" g.trustedTypes = {\n"
-		"   emptyHTML: '',\n"
-		"   emptyScript: '',\n"
-		"   createPolicy: function(name, rules) {\n"
-		"     return {\n"
-		"       name: String(name || 'default'),\n"
-		"       createHTML: function(s) { return rules && rules.createHTML ? rules.createHTML(s) : String(s); },\n"
-		"       createScript: function(s) { return rules && rules.createScript ? rules.createScript(s) : String(s); },\n"
-		"       createScriptURL: function(s) { return rules && rules.createScriptURL ? rules.createScriptURL(s) : String(s); }\n"
-		"     };\n"
-		"   }\n"
-		" };\n"
-		"}\n"
-		"if (!g.getSelection) {\n"
-		" g.getSelection = function() {\n"
-		"   return { rangeCount: 0, removeAllRanges: function() {}, addRange: function() {}, toString: function() { return ''; } };\n"
-		" };\n"
-		"}\n"
-		"if (doc && typeof doc.createEvent !== 'function') {\n"
-		" doc.createEvent = function(type) {\n"
-		"   var ev = new g.Event(type || 'Event');\n"
-		"   ev.initEvent = function(t, b, c) { ev.type = t; ev.bubbles = !!b; ev.cancelable = !!c; };\n"
-		"   return ev;\n"
-		" };\n"
-		"}\n"
+		"  if (!g.location) {\n"
+		"    var _locState = {\n"
+		"      href: 'about:blank',\n"
+		"      protocol: 'about:',\n"
+		"      host: '',\n"
+		"      hostname: '',\n"
+		"      port: '',\n"
+		"      pathname: 'blank',\n"
+		"      search: '',\n"
+		"      hash: '',\n"
+		"      origin: 'null'\n"
+		"    };\n"
+		"    function _navTo(u) {\n"
+		"      var target = String(u || '');\n"
+		"      if (!target || target === _locState.href) return;\n"
+		"      if (target[0] === '/' && _locState.origin && _locState.origin !== 'null') {\n"
+		"        target = _locState.origin + target;\n"
+		"      }\n"
+		"      _locState.href = target;\n"
+		"      if (typeof g._bowNavigate === 'function') g._bowNavigate(target);\n"
+		"    }\n"
+		"    g.location = new Proxy(_locState, {\n"
+		"      set: function(t, k, v) {\n"
+		"        if (k === 'href') { _navTo(v); return true; }\n"
+		"        t[k] = String(v);\n"
+		"        return true;\n"
+		"      },\n"
+		"      get: function(t, k) {\n"
+		"        if (k === 'assign' || k === 'replace') return function(u) { _navTo(u); };\n"
+		"        if (k === 'reload') return function() { if (typeof g._bowNavigate === 'function') g._bowNavigate(t.href); };\n"
+		"        if (k === 'toString' || k === 'valueOf') return function() { return t.href; };\n"
+		"        return t[k];\n"
+		"      }\n"
+		"    });\n"
+		"  }\n"
+		"  function _makeStorage() {\n"
+		"    var _store = Object.create(null);\n"
+		"    return new Proxy({}, {\n"
+		"      get: function(_, prop) {\n"
+		"        if (prop === 'length') return Object.keys(_store).length;\n"
+		"        if (prop === 'key') return function(i) { var ks = Object.keys(_store); return i >= 0 && i < ks.length ? ks[i] : null; };\n"
+		"        if (prop === 'getItem') return function(k) { var key = String(k); return Object.prototype.hasOwnProperty.call(_store, key) ? _store[key] : null; };\n"
+		"        if (prop === 'setItem') return function(k, v) { _store[String(k)] = String(v); };\n"
+		"        if (prop === 'removeItem') return function(k) { delete _store[String(k)]; };\n"
+		"        if (prop === 'clear') return function() { _store = Object.create(null); };\n"
+		"        return Object.prototype.hasOwnProperty.call(_store, prop) ? _store[prop] : undefined;\n"
+		"      },\n"
+		"      set: function(_, prop, val) {\n"
+		"        _store[String(prop)] = String(val);\n"
+		"        return true;\n"
+		"      },\n"
+		"      deleteProperty: function(_, prop) {\n"
+		"        delete _store[String(prop)];\n"
+		"        return true;\n"
+		"      }\n"
+		"    });\n"
+		"  }\n"
+		"  if (!g.localStorage) g.localStorage = _makeStorage();\n"
+		"  if (!g.sessionStorage) g.sessionStorage = _makeStorage();\n"
+		"  if (!g.crypto) {\n"
+		"    g.crypto = {\n"
+		"      getRandomValues: function(typedArr) {\n"
+		"        if (!typedArr || typeof typedArr.length !== 'number') return typedArr;\n"
+		"        for (var i = 0; i < typedArr.length; i++) {\n"
+		"          typedArr[i] = Math.floor(Math.random() * 256);\n"
+		"        }\n"
+		"        return typedArr;\n"
+		"      },\n"
+		"      randomUUID: function() {\n"
+		"        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n"
+		"          var r = (Math.random() * 16) | 0;\n"
+		"          var v = c === 'x' ? r : ((r & 0x3) | 0x8);\n"
+		"          return v.toString(16);\n"
+		"        });\n"
+		"      }\n"
+		"    };\n"
+		"  }\n"
+		"  if (!g.URLSearchParams) {\n"
+		"    g.URLSearchParams = function(init) {\n"
+		"      this._entries = [];\n"
+		"      var s = '';\n"
+		"      if (typeof init === 'string') {\n"
+		"        s = init.charAt(0) === '?' ? init.slice(1) : init;\n"
+		"      } else if (init && typeof init.toString === 'function') {\n"
+		"        var str = init.toString();\n"
+		"        s = str.charAt(0) === '?' ? str.slice(1) : str;\n"
+		"      }\n"
+		"      if (s) {\n"
+		"        var parts = s.split('&');\n"
+		"        for (var i = 0; i < parts.length; i++) {\n"
+		"          if (!parts[i]) continue;\n"
+		"          var eq = parts[i].indexOf('=');\n"
+		"          var k = decodeURIComponent((eq >= 0 ? parts[i].slice(0, eq) : parts[i]).replace(/\\+/g, ' '));\n"
+		"          var v = decodeURIComponent((eq >= 0 ? parts[i].slice(eq + 1) : '').replace(/\\+/g, ' '));\n"
+		"          this._entries.push([k, v]);\n"
+		"        }\n"
+		"      }\n"
+		"      this.get = function(k) { for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === String(k)) return this._entries[i][1]; return null; };\n"
+		"      this.getAll = function(k) { var out = []; for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === String(k)) out.push(this._entries[i][1]); return out; };\n"
+		"      this.has = function(k) { return this.get(k) !== null; };\n"
+		"      this.set = function(k, v) { var key = String(k), val = String(v), found = false; for (var i = 0; i < this._entries.length; i++) { if (this._entries[i][0] === key) { if (!found) { this._entries[i][1] = val; found = true; } else { this._entries.splice(i, 1); i--; } } } if (!found) this._entries.push([key, val]); };\n"
+		"      this.append = function(k, v) { this._entries.push([String(k), String(v)]); };\n"
+		"      this.delete = function(k) { var key = String(k); for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === key) { this._entries.splice(i, 1); i--; } };\n"
+		"      this.toString = function() { var out = []; for (var i = 0; i < this._entries.length; i++) out.push(encodeURIComponent(this._entries[i][0]) + '=' + encodeURIComponent(this._entries[i][1])); return out.join('&'); };\n"
+		"    };\n"
+		"  }\n"
+		"  if (!g.URL) {\n"
+		"    g.URL = function(input, base) {\n"
+		"      var raw = String(input || '');\n"
+		"      if (base && raw.indexOf('://') < 0 && raw.indexOf('data:') !== 0 && raw.indexOf('blob:') !== 0) {\n"
+		"        var bstr = String(base);\n"
+		"        var slash = bstr.lastIndexOf('/');\n"
+		"        var bdir = slash > 7 ? bstr.slice(0, slash + 1) : bstr + '/';\n"
+		"        if (raw.charAt(0) === '/') {\n"
+		"          var schemeIdx = bstr.indexOf('://');\n"
+		"          var hostStart = schemeIdx >= 0 ? schemeIdx + 3 : 0;\n"
+		"          var pathStart = bstr.indexOf('/', hostStart);\n"
+		"          raw = (pathStart >= 0 ? bstr.slice(0, pathStart) : bstr) + raw;\n"
+		"        } else {\n"
+		"          raw = bdir + raw;\n"
+		"        }\n"
+		"      }\n"
+		"      this.href = raw;\n"
+		"      this.protocol = '';\n"
+		"      this.host = '';\n"
+		"      this.hostname = '';\n"
+		"      this.port = '';\n"
+		"      this.pathname = '/';\n"
+		"      this.search = '';\n"
+		"      this.hash = '';\n"
+		"      this.origin = 'null';\n"
+		"      var m = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\\/\\/([^\\/?#]+)([^?#]*)(\\?[^#]*)?(#.*)?$/);\n"
+		"      if (m) {\n"
+		"        this.protocol = m[1].toLowerCase();\n"
+		"        this.host = m[2];\n"
+		"        var c = m[2].indexOf(':');\n"
+		"        this.hostname = c >= 0 ? m[2].slice(0, c) : m[2];\n"
+		"        this.port = c >= 0 ? m[2].slice(c + 1) : '';\n"
+		"        this.pathname = m[3] || '/';\n"
+		"        this.search = m[4] || '';\n"
+		"        this.hash = m[5] || '';\n"
+		"        this.origin = this.protocol + '//' + this.host;\n"
+		"      }\n"
+		"      this.searchParams = new g.URLSearchParams(this.search);\n"
+		"      this.toString = function() { return this.href; };\n"
+		"    };\n"
+		"  }\n"
+		"  if (!g.AbortController) {\n"
+		"    g.AbortController = function() {\n"
+		"      this.signal = { aborted: false, reason: undefined, addEventListener: function() {}, removeEventListener: function() {}, dispatchEvent: function() { return false; } };\n"
+		"      var sig = this.signal;\n"
+		"      this.abort = function(r) { if (!sig.aborted) { sig.aborted = true; sig.reason = r; } };\n"
+		"    };\n"
+		"  }\n"
+		"  if (!g.ResizeObserver) {\n"
+		"    g.ResizeObserver = function() { this.observe = function() {}; this.unobserve = function() {}; this.disconnect = function() {}; };\n"
+		"  }\n"
+		"  if (!g.IntersectionObserver) {\n"
+		"    g.IntersectionObserver = function() { this.observe = function() {}; this.unobserve = function() {}; this.disconnect = function() {}; this.takeRecords = function() { return []; }; };\n"
+		"  }\n"
+		"  if (!g.trustedTypes) {\n"
+		"    g.trustedTypes = {\n"
+		"      emptyHTML: '',\n"
+		"      emptyScript: '',\n"
+		"      createPolicy: function(name, rules) {\n"
+		"        return {\n"
+		"          name: String(name || 'default'),\n"
+		"          createHTML: function(s) { return rules && rules.createHTML ? rules.createHTML(s) : String(s); },\n"
+		"          createScript: function(s) { return rules && rules.createScript ? rules.createScript(s) : String(s); },\n"
+		"          createScriptURL: function(s) { return rules && rules.createScriptURL ? rules.createScriptURL(s) : String(s); }\n"
+		"        };\n"
+		"      }\n"
+		"    };\n"
+		"  }\n"
+		"  if (!g.getSelection) {\n"
+		"    g.getSelection = function() {\n"
+		"      return { rangeCount: 0, isCollapsed: true, removeAllRanges: function() {}, addRange: function() {}, toString: function() { return ''; } };\n"
+		"    };\n"
+		"  }\n"
 		"  if (!g.history) {\n"
 		"    g.history = {\n"
 		"      length: 1,\n"
@@ -3138,6 +3347,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"  }\n"
 		"  if (!g.requestAnimationFrame) {\n"
 		"    g.requestAnimationFrame = function(cb) {\n"
+		"      if (typeof cb !== 'function') return 0;\n"
 		"      return g.setTimeout(function() { cb(g.performance.now()); }, 16);\n"
 		"    };\n"
 		"  }\n"
@@ -3177,17 +3387,19 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"      return img;\n"
 		"    };\n"
 		"  }\n"
-		"  var _winListeners = {};\n"
+		"  var _winListeners = Object.create(null);\n"
+		"  g._winListeners = _winListeners;\n"
 		"  if (typeof g.addEventListener !== 'function') {\n"
 		"    g.addEventListener = function(type, fn) {\n"
 		"      if (typeof fn !== 'function') return;\n"
-		"      if (!_winListeners[type]) _winListeners[type] = [];\n"
-		"      _winListeners[type].push(fn);\n"
+		"      var t = String(type || '');\n"
+		"      if (!_winListeners[t]) _winListeners[t] = [];\n"
+		"      if (_winListeners[t].indexOf(fn) < 0) _winListeners[t].push(fn);\n"
 		"    };\n"
 		"  }\n"
 		"  if (typeof g.removeEventListener !== 'function') {\n"
 		"    g.removeEventListener = function(type, fn) {\n"
-		"      var list = _winListeners[type];\n"
+		"      var list = _winListeners[String(type || '')];\n"
 		"      if (!list) return;\n"
 		"      var idx = list.indexOf(fn);\n"
 		"      if (idx >= 0) list.splice(idx, 1);\n"
@@ -3196,8 +3408,10 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"  if (typeof g.dispatchEvent !== 'function') {\n"
 		"    g.dispatchEvent = function(ev) {\n"
 		"      if (!ev || !ev.type) return false;\n"
-		"      var list = _winListeners[ev.type] || [];\n"
-		"      for (var i = 0; i < list.length; i++) list[i].call(g, ev);\n"
+		"      var list = _winListeners[String(ev.type)] || [];\n"
+		"      for (var i = 0; i < list.length; i++) {\n"
+		"        if (typeof list[i] === 'function') list[i].call(g, ev);\n"
+		"      }\n"
 		"      return true;\n"
 		"    };\n"
 		"  }\n"
@@ -3214,8 +3428,23 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"    if (typeof doc.characterSet !== 'string') doc.characterSet = 'UTF-8';\n"
 		"    if (!doc.defaultView) doc.defaultView = g;\n"
 		"    if (!doc.location) doc.location = g.location;\n"
-		"    if (typeof doc.write !== 'function') doc.write = function() { /* native */ };\n"
-		"    if (typeof doc.writeln !== 'function') doc.writeln = function() { /* native */ };\n"
+		"    if (typeof doc.createEvent !== 'function') {\n"
+		"      doc.createEvent = function(type) {\n"
+		"        var ev = new g.Event(type || 'Event');\n"
+		"        ev.initEvent = function(t, b, c) { ev.type = t; ev.bubbles = !!b; ev.cancelable = !!c; };\n"
+		"        return ev;\n"
+		"      };\n"
+		"    }\n"
+		"    if (typeof doc.createElementNS !== 'function') {\n"
+		"      doc.createElementNS = function(ns, tag) {\n"
+		"        var el = doc.createElement(tag || 'div');\n"
+		"        if (el && ns && el.setAttribute) el.setAttribute('xmlns', String(ns));\n"
+		"        return el;\n"
+		"      };\n"
+		"    }\n"
+		"    if (typeof doc.hasFocus !== 'function') doc.hasFocus = function() { return true; };\n"
+		"    if (typeof doc.write !== 'function') doc.write = function() {};\n"
+		"    if (typeof doc.writeln !== 'function') doc.writeln = function() {};\n"
 		"    if (!doc.forms) doc.forms = [];\n"
 		"    if (!doc.images) doc.images = [];\n"
 		"    if (!doc.links) doc.links = [];\n"
@@ -3231,9 +3460,9 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"              var selfEl = this;\n"
 		"              this._styleObj = new Proxy({}, {\n"
 		"                get: function(t, k) {\n"
-		"                  if (k === 'setProperty') return function(n, v) { t[n] = String(v); };\n"
-		"                  if (k === 'getPropertyValue') return function(n) { return t[n] || ''; };\n"
-		"                  if (k === 'removeProperty') return function(n) { var old = t[n] || ''; delete t[n]; return old; };\n"
+		"                  if (k === 'setProperty') return function(n, v) { var key = String(n).replace(/-([a-z])/g, function(_, c) { return c.toUpperCase(); }); t[key] = String(v); if (selfEl.setAttribute) selfEl.setAttribute('style', t.cssText || ''); };\n"
+		"                  if (k === 'getPropertyValue') return function(n) { var key = String(n).replace(/-([a-z])/g, function(_, c) { return c.toUpperCase(); }); return t[key] || ''; };\n"
+		"                  if (k === 'removeProperty') return function(n) { var key = String(n).replace(/-([a-z])/g, function(_, c) { return c.toUpperCase(); }); var old = t[key] || ''; delete t[key]; return old; };\n"
 		"                  return t[k] || '';\n"
 		"                },\n"
 		"                set: function(t, k, v) {\n"
@@ -3248,7 +3477,9 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"                        pairs.push(cssProp + ':' + t[prop]);\n"
 		"                      }\n"
 		"                    }\n"
-		"                    selfEl.setAttribute('style', pairs.join(';'));\n"
+		"                    var joined = pairs.join(';');\n"
+		"                    t.cssText = joined;\n"
+		"                    selfEl.setAttribute('style', joined);\n"
 		"                  }\n"
 		"                  return true;\n"
 		"                }\n"
@@ -3284,7 +3515,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"          get: function() {\n"
 		"            var selfEl = this;\n"
 		"            function parts() {\n"
-		"              var cn = selfEl.className || '';\n"
+		"              var cn = (typeof selfEl.className === 'string') ? selfEl.className : '';\n"
 		"              return cn ? cn.trim().split(/\\s+/) : [];\n"
 		"            }\n"
 		"            return {\n"
@@ -3293,7 +3524,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"                for (var i = 0; i < arguments.length; i++) {\n"
 		"                  if (list.indexOf(arguments[i]) < 0) list.push(arguments[i]);\n"
 		"                }\n"
-		"                selfEl.className = list.join(' ');\n"
+		"                if (typeof selfEl.className === 'string') selfEl.className = list.join(' ');\n"
 		"              },\n"
 		"              remove: function() {\n"
 		"                var list = parts();\n"
@@ -3301,7 +3532,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"                  var idx = list.indexOf(arguments[i]);\n"
 		"                  if (idx >= 0) list.splice(idx, 1);\n"
 		"                }\n"
-		"                selfEl.className = list.join(' ');\n"
+		"                if (typeof selfEl.className === 'string') selfEl.className = list.join(' ');\n"
 		"              },\n"
 		"              toggle: function(cls, force) {\n"
 		"                var has = this.contains(cls);\n"
@@ -3310,7 +3541,7 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"              },\n"
 		"              contains: function(cls) { return parts().indexOf(cls) >= 0; },\n"
 		"              item: function(i) { return parts()[i] || null; },\n"
-		"              toString: function() { return selfEl.className || ''; }\n"
+		"              toString: function() { return (typeof selfEl.className === 'string') ? selfEl.className : ''; }\n"
 		"            };\n"
 		"          }\n"
 		"        });\n"
@@ -3332,17 +3563,24 @@ static void qjs_install_browser_env(JSContext *ctx, bow_t web) {
 		"      }\n"
 		"      if (typeof proto.matches !== 'function') {\n"
 		"        proto.matches = function(sel) {\n"
-		"          if (!sel || !this.tagName) return false;\n"
-		"          if (sel[0] === '#') return this.id === sel.slice(1);\n"
-		"          if (sel[0] === '.') return this.classList.contains(sel.slice(1));\n"
-		"          return this.tagName.toLowerCase() === sel.toLowerCase();\n"
+		"          if (!sel || !this.tagName || this.nodeType !== 1) return false;\n"
+		"          var s = String(sel).trim();\n"
+		"          if (!s) return false;\n"
+		"          if (s.indexOf(',') >= 0) {\n"
+		"            var parts = s.split(',');\n"
+		"            for (var i = 0; i < parts.length; i++) if (this.matches(parts[i])) return true;\n"
+		"            return false;\n"
+		"          }\n"
+		"          if (s[0] === '#') return this.id === s.slice(1);\n"
+		"          if (s[0] === '.') return this.classList.contains(s.slice(1));\n"
+		"          return this.tagName.toLowerCase() === s.toLowerCase();\n"
 		"        };\n"
 		"      }\n"
 		"      if (typeof proto.closest !== 'function') {\n"
 		"        proto.closest = function(sel) {\n"
 		"          var cur = this;\n"
 		"          while (cur && cur.nodeType === 1) {\n"
-		"            if (cur.matches(sel)) return cur;\n"
+		"            if (cur.matches && cur.matches(sel)) return cur;\n"
 		"            cur = cur.parentNode;\n"
 		"          }\n"
 		"          return null;\n"
@@ -3566,9 +3804,11 @@ static JSValue js_document_write(JSContext *ctx, JSValueConst this_val, int argc
 
 	free(buf);
 
-	/* Repaint so visible output updates (skip during initial script pass before MLEndData) */
-	if (!gl_ctx.in_initial_scripts && web && web->active_html)
-		HTMLRepaintFromDOM((HTMLInfo)web->active_html);
+	/* Schedule repaint so visible output updates
+	(skip during initial script pass before MLEndData) */
+	if (!gl_ctx.in_initial_scripts && web && web->active_html
+		&& !((HTMLInfo)web->active_html)->is_repainting)
+		HTMLScheduleRepaintFromDOM((HTMLInfo)web->active_html);
 
 	return JS_UNDEFINED;
 }
@@ -3748,7 +3988,7 @@ bool qjs_init(bow_t web) {
 		js_std_free_handlers(web->qjs->rt);
 		JS_FreeContext(web->qjs->ctx);
 		JS_FreeRuntime(web->qjs->rt);
-		free(gl_ctx.canvas);
+		js_free(web->qjs->ctx, gl_ctx.canvas);
 		gl_ctx.canvas = NULL;
 		web->qjs->rt = NULL;
 		web->qjs->ctx = NULL;

@@ -8,11 +8,14 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 
+#include <X11/Intrinsic.h>
 
 #include "html.h"
 #include "../bow/BowP.h"
 #include "../bow/javascriptP.h"
 #include "bow_engine.h"
+
+#define REPAINT_COALESCE_MS 16
 
 static bool InAnchor(int, int, HTMLBox);
 static void HTMLAdd(void *);
@@ -30,6 +33,58 @@ static void *HTMLGetState(void *);
 static void HTMLClassDestroy(void *);
 int InitModule_HTML(BowResources);
 static void DeselectTimeOut(BowTimeOut, void *);
+static void RepaintTimerCB(XtPointer, XtIntervalId *);
+static void ClearRepaintTimer(HTMLInfo);
+
+static void ClearRepaintTimer(HTMLInfo li) {
+	if (!li)
+		return;
+	if (li->repaint_tid != 0) {
+		XtRemoveTimeOut(li->repaint_tid);
+		li->repaint_tid = 0;
+	}
+	li->repaint_pending = false;
+}
+
+static void RepaintTimerCB(XtPointer closure, XtIntervalId *id) {
+	HTMLInfo li = (HTMLInfo)closure;
+
+	(void)id;
+	if (!li)
+		return;
+
+	li->repaint_tid = 0;
+	if (!li->repaint_pending || li->cancel) {
+		li->repaint_pending = false;
+		return;
+	}
+
+	li->repaint_pending = false;
+	HTMLRepaintFromDOM(li);
+}
+
+void HTMLScheduleRepaintFromDOM(HTMLInfo li) {
+	if (!li || li->cres == NULL || li->cancel)
+		return;
+
+	if (li->is_repainting) {
+		li->repaint_pending = true;
+		return;
+	}
+
+	li->repaint_pending = true;
+	if (li->repaint_tid == 0 && li->cres->appcon != NULL) {
+		li->repaint_tid = XtAppAddTimeOut(
+			li->cres->appcon,
+			REPAINT_COALESCE_MS,
+			RepaintTimerCB,
+			(XtPointer)li
+		);
+	} else if (li->cres->appcon != NULL) {
+		li->repaint_pending = false;
+		HTMLRepaintFromDOM(li);
+	}
+}
 
 static void DeselectTimeOut(BowTimeOut wt, void *closure) {
 	HTMLAnchor a;
@@ -205,6 +260,7 @@ static void HTMLCancel(void *closure) {
 	}
 
 	li->cancel = true;
+	ClearRepaintTimer(li);
 
 	if (li->wt != NULL) {
 		TaskRemove(li->cres, li->wt);
@@ -218,6 +274,9 @@ static void HTMLCancel(void *closure) {
 static void HTMLDestroy(void *closure) {
 	HTMLInfo li = (HTMLInfo)closure;
 	BowSink wp;
+
+	li->cancel = true;
+	ClearRepaintTimer(li);
 
   /* clear active_html if pointing*/
 	if (li->cres != NULL && li->cres->active_html == li)
@@ -379,9 +438,6 @@ void *HTMLGetState(void *closure) {
 	return(ps);
 }
 
-/*
- * InitModule_HTML
- */
 int InitModule_HTML(BowResources cres) {
 	BowRenderHooks rh;
 	HTMLClass lc;
@@ -402,20 +458,21 @@ int InitModule_HTML(BowResources cres) {
 	 * Snarf up the default style sheet.
 	 */
 	if ((cssfile = ResourceGetFilename(cres, mp, "html.cssFile")) != NULL) {
-		if (stat(cssfile, &st) == 0 && (fp = fopen(cssfile, "r")) != NULL) {
-			if ((b = (char *)malloc(st.st_size)) == NULL) {
-				while ((rval = fread(b + blen, 1, st.st_size - blen, fp)) > 0 &&
-					!feof(fp)) {
+		if (stat(cssfile, &st) == 0 && st.st_size > 0 && (fp = fopen(cssfile, "r")) != NULL) {
+			b = (char *)malloc((size_t)st.st_size + 1);
+			if (b != NULL) {
+				blen = 0;
+				while (blen < (size_t)st.st_size &&
+					(rval = fread(b + blen, 1, (size_t)st.st_size - blen, fp)) > 0) {
 					blen += rval;
 				}
-				fclose(fp);
-
-				if (blen == st.st_size) {
+				b[blen] = '\0';
+				if (blen == (size_t)st.st_size) {
 					lc->css = CSSParseBuffer(NULL, b, blen, NULL, NULL);
 				}
-
 				free(b);
 			}
+			fclose(fp);
 		}
 	}
 
@@ -442,17 +499,17 @@ int InitModule_HTML(BowResources cres) {
 	return(0);
 }
 
-/*
- * HTMLSetFinalPosition
- */
 void HTMLSetFinalPosition(HTMLInfo li) {
 	char *cp;
+
+	if (!li)
+		return;
 
 	if (li->ps != NULL) {
 		GUISetScrollPosition(li->wd, li->ps->x, li->ps->y);
 		GListAddHead(li->lc->oldstates, li->ps);
 		li->ps = NULL;
-	} else {
+	} else if (li->url != NULL) {
 		for (cp = li->url; *cp != '\0'; cp++) {
 			if (*cp == '#') {
 				HTMLFindName(li, cp + 1);
@@ -463,12 +520,16 @@ void HTMLSetFinalPosition(HTMLInfo li) {
 }
 
 void HTMLRepaintFromDOM(HTMLInfo li) {
+	bool rerun_pending = false;
+
 	if (!li || li->cres == NULL || li->cancel)
 		return;
 
 	char *snapshot = bow_engine_get_dom_snapshot(li->cres);
 	if (!snapshot)
 		return;
+
+	ClearRepaintTimer(li);
 
 	/* Preserve current scroll position across repaint */
 	if (li->ps == NULL) {
@@ -480,6 +541,11 @@ void HTMLRepaintFromDOM(HTMLInfo li) {
 	li->is_repainting = true;
 
 	/* Tear down old boxes and ML scanner */
+	if (li->sto != NULL) {
+		TimeOutDestroy(li->sto);
+		li->sto = NULL;
+	}
+
 	if (li->firstbox != NULL) {
 		HTMLDestroyBox(li, li->firstbox);
 		li->firstbox = NULL;
@@ -494,26 +560,39 @@ void HTMLRepaintFromDOM(HTMLInfo li) {
 	li->delayed = 0;
 	li->sa = NULL;
 	li->over = NULL;
-	if (li->envstack != NULL) GListDestroy(li->envstack);
-	if (li->endstack != NULL) GListDestroy(li->endstack);
-	if (li->alist != NULL)    GListDestroy(li->alist);
+	if (li->envstack != NULL)     GListDestroy(li->envstack);
+	if (li->endstack != NULL)     GListDestroy(li->endstack);
+	if (li->alist != NULL)        GListDestroy(li->alist);
+	if (li->selectors != NULL)    GListDestroy(li->selectors);
+	if (li->oldselectors != NULL) GListDestroy(li->oldselectors);
 	li->envstack = GListCreateX(li->mp);
 	li->endstack = GListCreateX(li->mp);
 	li->alist = GListCreateX(li->mp);
+	li->selectors = GListCreateX(li->mp);
+	li->oldselectors = GListCreateX(li->mp);
 
 	li->hs = MLInit(HTMLHandler, li);
 	HTMLStart(li);
 
-  /* Feed the full serialized DOM buffer directly into MLEndData */
+	if (li->cres->qjs && li->cres->qjs->dom_root)
+		dom_clear_layout_refs(li->cres->qjs->dom_root);
+
+	/* Feed the full serialized DOM buffer directly into MLEndData */
 	MLEndData(li->hs, snapshot, strlen(snapshot));
-	li->is_repainting = false;
 
 	free(snapshot);
 
-	/* Restore scroll position and trigger X11 Expose repaint */
+	/* Restore scroll position and trigger X11 Expose repaint before clearing flag */
 	HTMLSetFinalPosition(li);
 	if (li->dpy != NULL && li->win != None) {
 		XClearArea(li->dpy, li->win, 0, 0, 0, 0, True);
 		XFlush(li->dpy);
+	}
+
+	rerun_pending = li->repaint_pending && !li->cancel;
+	li->is_repainting = false;
+
+	if (rerun_pending) {
+		HTMLScheduleRepaintFromDOM(li);
 	}
 }

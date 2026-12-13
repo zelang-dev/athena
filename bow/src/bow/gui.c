@@ -271,7 +271,14 @@ int GUIGetNamedColor(BowGUI wd, char *name, Pixel *_pixel) {
 	if (strcasecmp(lookup, "transparent") == 0 ||
 		strcasecmp(lookup, "none") == 0 ||
 		strcasecmp(lookup, "inherit") == 0 ||
-		strcasecmp(lookup, "initial") == 0)
+		strcasecmp(lookup, "initial") == 0 ||
+		strcasecmp(lookup, "currentcolor") == 0 ||
+		strncasecmp(lookup, "var(", 4) == 0 ||
+		strncasecmp(lookup, "rgba(", 5) == 0 ||
+		strncasecmp(lookup, "hsl(", 4) == 0 ||
+		strncasecmp(lookup, "hsla(", 5) == 0 ||
+		strncasecmp(lookup, "calc(", 5) == 0 ||
+		strncasecmp(lookup, "env(", 4) == 0)
 		return(-1);
 
 	/* Expand 3-digit CSS hex (#RGB -> #RRGGBB) */

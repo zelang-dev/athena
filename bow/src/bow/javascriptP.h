@@ -110,9 +110,14 @@ HtmlDom_t *dom_previous_sibling(const HtmlDom_t *node);
 void dom_set_inner_html(HtmlDom_t *node, const char *html);
 void dom_set_outer_html(HtmlDom_t *node, const char *html);
 HtmlDom_t *dom_clone_node(const HtmlDom_t *node, bool deep);
+void dom_clear_layout_refs(HtmlDom_t *);
+
 void qjs_bind_dom(bow_t web, HtmlDom_t *dom);
 void qjs_fire_onload(bow_t web);
-void qjs_canvas_consume_prelayout(Display *dpy, Pixmap dst_pixmap, GC dst_gc, unsigned int w, unsigned int h);
-void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap, Widget w, GC gc, int width, int height);
+void qjs_canvas_consume_prelayout(Display *dpy, Pixmap dst_pixmap,
+	GC dst_gc, unsigned int w, unsigned int h);
+void qjs_canvas_set(Display *dpy, Window win, Pixmap pixmap,
+	Widget w, GC gc, int width, int height);
+void qjs_clear_dom_root_if_matches(bow_t web, HtmlDom_t *dom);
 
 #endif /* _JAVASCRIPT_P_H__ */

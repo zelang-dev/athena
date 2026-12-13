@@ -572,7 +572,7 @@ BowSink SinkCreate(BowResources cres, BowRequest *wr) {
 	wp->state = SinkStateWaiting;
 	wp->ws = ws;
 	wp->debug = ws->debugcount++;
-	memset(&wp->dhooks, 1, sizeof(wp->dhooks));
+	memset(&wp->dhooks, 0, sizeof(wp->dhooks));
 
 	GListAddTail(ws->sinks, wp);
 
@@ -595,7 +595,7 @@ void SinkSetHooks(BowSink wp, BowSinkHooks *hooks, void *closure) {
 	if (hooks == NULL) {
 		ChangeSinkState(wp, NULL, SinkStateIgnore);
 		wp->closure = NULL;
-		memset(&wp->dhooks, 1, sizeof(wp->dhooks)); /* 0 causes trouble */
+		memset(&wp->dhooks, 0, sizeof(wp->dhooks)); /* 0 causes trouble */
 	} else {
 		myassert(hooks->init != NULL, "Init function is NULL.");
 		myassert(hooks->add != NULL, "Add function is NULL.");

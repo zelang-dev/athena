@@ -69,6 +69,7 @@
 
 #include "html.h"            /* HTMLInfo, MLState, MLAddData, MLEndData … */
 #include "javascriptP.h"     /* HtmlDom_t, qjs_*, bow_t */
+#include "bow_engine.h"
 
 /* ============================================================================
  * Internal helpers
@@ -312,9 +313,9 @@ static void bow_engine_html5_pipeline(MLState hs, bow_t web,
 	/* 4. Serialise the (possibly mutated) DOM */
 	serialized = bow_engine_dom_to_html(dom);
 	if (!serialized || serialized[0] == '\0') {
-		/* Serialization produced nothing – fall back to raw bytes */
 		fprintf(stderr, "bow_engine: DOM serialization empty, falling back to legacy ml.c\n");
 		free(serialized);
+		qjs_clear_dom_root_if_matches(web, dom);
 		goto fallback;
 	}
 
@@ -500,7 +501,9 @@ void bow_engine_inject_html(MLState hs, bow_t web, const char *html)
 		MLAddData(hs, (char *)html, slen);
 	}
 
-	dom_free(dom);
+	if (dom && (!web || !web->qjs || web->qjs->dom_root != dom)) {
+		dom_free(dom);
+	}
 }
 
 /* ============================================================================
@@ -523,9 +526,10 @@ char *bow_engine_get_dom_snapshot(bow_t web)
 }
 
 void bow_engine_load_url(bow_t web, const char *url) {
-	if (web && web->ats && url != NULL && url[0] != '\0') {
+	if (web && web->ats && web->ats->web && url != NULL && url[0] != '\0') {
 		BowContext wc = web->ats->web->priv.context;
-		if (wc) {
-			StackOpen(wc->tstack, RequestCreate(web, (char *)url, NULL));}
+		if (wc && wc->tstack) {
+			StackOpen(wc->tstack, RequestCreate(web, (char *)url, NULL));
+		}
 	}
 }

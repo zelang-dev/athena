@@ -832,7 +832,15 @@ HtmlDom_t *html_parse(const char *html) {
 
             const HTMLTagInfo *info = html_lookup_tag(tstart, tlen);
             HtmlDom_t *elem = dom_create_node(NODE_ELEMENT);
-            elem->tag_id = info->id;
+			elem->tag_id = info->id;
+
+			/* Implicitly close open <p> or <li> when a sibling <p> or <li> starts */
+			if (curr && curr->type == NODE_ELEMENT &&
+				((elem->tag_id == TAG_P && curr->tag_id == TAG_P) ||
+					(elem->tag_id == TAG_LI && curr->tag_id == TAG_LI))) {
+				curr = curr->parent ? curr->parent : doc;
+			}
+
 			elem->tag_name = strndup_safe(tstart, tlen);
 			size_t i;
 			for (i = 0; i < tlen; i++) {
@@ -1226,7 +1234,7 @@ static void serialize_node(const HtmlDom_t *node, StrBuf *sb, bool pretty, int d
 		bool wrap_anchor = has_onclick && (node->tag_id != TAG_A);
 		if (wrap_anchor) {
 			char href_buf[64];
-			sprintf(href_buf, "<a href=\"bow-event:click?node=%p\">", (void *)node);
+			snprintf(href_buf, sizeof(href_buf), "<a href=\"bow-event:click?node=%p\">", (void *)node);
 			sb_append(sb, href_buf);
 		}
 
@@ -1252,8 +1260,10 @@ static void serialize_node(const HtmlDom_t *node, StrBuf *sb, bool pretty, int d
 		}
 
 		sb_append_char(sb, '>');
-        if (info->is_selfclose) {
-            if (pretty) sb_append_char(sb, '\n');
+		if (info->is_selfclose) {
+			if (wrap_anchor)
+				sb_append(sb, "</a>");
+			if (pretty) sb_append_char(sb, '\n');
             return;
 		}
 
@@ -1265,7 +1275,9 @@ static void serialize_node(const HtmlDom_t *node, StrBuf *sb, bool pretty, int d
 
 			sb_append(sb, "</");
             sb_append(sb, node->tag_name);
-            sb_append_char(sb, '>');
+			sb_append_char(sb, '>');
+			if (wrap_anchor)
+				sb_append(sb, "</a>");
 			if (pretty)
 				sb_append_char(sb, '\n');
 
@@ -1290,6 +1302,8 @@ static void serialize_node(const HtmlDom_t *node, StrBuf *sb, bool pretty, int d
             sb_append(sb, "</");
             sb_append(sb, node->tag_name);
             sb_append(sb, ">\n");
+			if (wrap_anchor)
+				sb_append(sb, "</a>");
             return;
         }
 
@@ -1305,7 +1319,9 @@ static void serialize_node(const HtmlDom_t *node, StrBuf *sb, bool pretty, int d
 
 		sb_append(sb, "</");
         sb_append(sb, node->tag_name);
-        sb_append_char(sb, '>');
+		sb_append_char(sb, '>');
+		if (wrap_anchor)
+			sb_append(sb, "</a>");
 		if (pretty)
 			sb_append_char(sb, '\n');
 	}
@@ -1837,6 +1853,18 @@ HtmlDom_t *dom_clone_node(const HtmlDom_t *node, bool deep) {
 	}
 
 	return clone;
+}
+
+ void dom_clear_layout_refs(HtmlDom_t * node) {
+	HtmlDom_t * c;
+	if (!node)
+		return;
+
+	node->ml = NULL;
+	node->box = NULL;
+	for (c = node->first_child; c; c = c->next_sibling) {
+		dom_clear_layout_refs(c);
+	}
 }
 
 void dom_tagged(MLElement p, HTMLBox box, const char *id) {

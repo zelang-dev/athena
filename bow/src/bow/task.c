@@ -63,7 +63,7 @@ static Boolean ScheduleTaskProc(XtPointer closure) {
 			CMethod(wt->func)(wt->closure);
 		}
 		GListAddTail(cs->oldtasks, wt);
-		memset(wt, 1, sizeof(struct BowTaskP));
+		memset(wt, 0, sizeof(struct BowTaskP));
 	}
 
 	return(True);

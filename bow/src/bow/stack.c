@@ -169,29 +169,25 @@ void StackReload(BowStack cs) {
 	StackOp(cs, wr, StackReloadAction);
 }
 
-/*
- * StackRedraw
- */
 void StackRedraw(BowStack cs) {
 	URLInfo *u;
 
 	if ((u = GListGetHead(cs->urls)) == NULL) return;
 
-	/* Preserve live QuickJS DOM state across window resizes */
+/* Preserve live QuickJS DOM state across window resizes */
 	if (cs->wc != NULL && cs->wc->cres != NULL &&
 		cs->wc->cres->active_html != NULL &&
 		cs->wc->cres->qjs != NULL &&
 		cs->wc->cres->qjs->dom_root != NULL) {
-		HTMLRepaintFromDOM((HTMLInfo)cs->wc->cres->active_html);
+		HTMLInfo html = (HTMLInfo)cs->wc->cres->active_html;
+		if (!html->is_repainting)
+			HTMLScheduleRepaintFromDOM(html);
 		return;
 	}
 
 	StackOp(cs, RequestCreate(cs->wc->cres, u->url, NULL), StackReplaceAction);
 }
 
-/*
- * StackCancel
- */
 void StackCancel(BowStack cs) {
 	if (cs->wp != NULL) SinkCancel(cs->wp);
 	if (cs->pending != NULL) SinkCancel(cs->pending);
@@ -221,8 +217,8 @@ static void BowDispatchDOMClick(BowResources cres, HtmlDom_t *node) {
 		JS_FreeValue(cres->qjs->ctx, ret);
 		JS_FreeValue(cres->qjs->ctx, this_obj);
 
-		if (cres->active_html != NULL)
-			HTMLRepaintFromDOM((HTMLInfo)cres->active_html);
+		if (cres->active_html != NULL && !((HTMLInfo)cres->active_html)->is_repainting)
+			HTMLScheduleRepaintFromDOM((HTMLInfo)cres->active_html);
 	}
 }
 
@@ -300,16 +296,10 @@ void StackAction(BowStack cs, BowRequest *wr, char *action) {
 	else fprintf(stderr, "Action cannot be taken.  Bug.\n");
 }
 
-/*
- * StackRenderAction
- */
 static void StackRenderAction(void *closure, BowRender wn, BowRequest *wr, char *action) {
 	StackAction((BowStack)closure, wr, action);
 }
 
-/*
- * StackSinkInit
- */
 int StackSinkInit(BowSink wp, void *closure) {
 	BowStack cs = (BowStack)closure;
 	URLInfo *u;
@@ -317,7 +307,7 @@ int StackSinkInit(BowSink wp, void *closure) {
 	char *url;
 	char *ctype;
 	BowRenderHooks *rh;
-	BowRequest *wr;
+	BowRequest *wr = NULL;
 
 	myassert(wp == cs->pending, "Data init is not the same as data pending.");
 
@@ -350,16 +340,19 @@ int StackSinkInit(BowSink wp, void *closure) {
 	if (cs->action == StackBackAction) {
 		StackPop(cs);
 		u = (URLInfo *)GListGetHead(cs->urls);
-		newstate = u->state;
+		if (u != NULL)
+			newstate = u->state;
 		StackPop(cs);
 	} else if (cs->action == StackReloadAction ||
 		cs->action == StackReplaceAction) {
 		u = (URLInfo *)GListGetHead(cs->urls);
-		newstate = u->state;
+		if (u != NULL)
+			newstate = u->state;
 		StackPop(cs);
 	} else if (cs->action == StackHomeAction) {
 		u = (URLInfo *)GListGetTail(cs->urls);
-		newstate = u->state;
+		if (u != NULL)
+			newstate = u->state;
 		while (StackPop(cs))
 			;
 		MPDestroy(cs->tmp);
@@ -447,9 +440,6 @@ static void StackGUIResize(BowGUI wd, void *closure, unsigned int  width, unsign
 	StackRedraw((BowStack)closure);
 }
 
-/*
- * StackCreateToplevel
- */
 BowStack StackCreateToplevel(BowContext wc, Widget widget) {
 	BowStack cs;
 	MemPool mp;
@@ -473,9 +463,6 @@ BowStack StackCreateToplevel(BowContext wc, Widget widget) {
 	return(cs);
 }
 
-/*
- * StackCreate
- */
 BowStack StackCreate(BowStack parent, int x, int y, unsigned int width,
 	unsigned int height, BowRenderActionProc rap, void *rapc) {
 	BowStack cs;
@@ -489,11 +476,8 @@ BowStack StackCreate(BowStack parent, int x, int y, unsigned int width,
 	cs->tmp = MPCreate();
 	cs->urls = GListCreateX(mp);
 	cs->ourls = GListCreateX(mp);
-	if (cs->rap == NULL || cs->rapc == NULL) {
-		cs->rap = StackRenderAction;
-		cs->rapc = cs;
-	}
-
+	cs->rap = StackRenderAction;
+	cs->rapc = cs;
 	GListAddHead(parent->wc->cres->stacks, cs);
 
 	cs->wd = GUICreate(parent->wc, parent->wd, StackGUIResize, cs);

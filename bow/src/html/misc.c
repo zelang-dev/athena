@@ -9,6 +9,48 @@
 
 static void RenderAnchor(HTMLInfo li, HTMLBox box, Region r) {
 }
+static const char *HTMLResolveCSSColorToken(const char *val, char *buf, size_t bufsz) {
+	const char *p = val;
+	const char *fb;
+
+	if (p == NULL || *p == '\0' || buf == NULL || bufsz == 0)
+		return(NULL);
+
+	while (*p && isspace((unsigned char)*p))
+		p++;
+	if (*p == '\0')
+		return(NULL);
+
+	if (strncasecmp(p, "var(", 4) == 0) {
+		/* Look for a fallback value after a top-level comma inside var(...) */
+		int depth = 0;
+		const char *q = p;
+		fb = NULL;
+		while (*q) {
+			if (*q == '(') depth++;
+			else if (*q == ')') {
+				if (--depth <= 0) break;
+			} else if (*q == ',' && depth == 1) {
+				fb = q + 1;
+			}
+			q++;
+		}
+		if (fb == NULL)
+			return(NULL);
+		while (*fb && isspace((unsigned char)*fb))
+			fb++;
+		if (*fb == '\0' || strncasecmp(fb, "var(", 4) == 0)
+			return(NULL);
+		p = fb;
+	}
+
+	snprintf(buf, bufsz, "%s", p);
+	/* Trim trailing ')' or whitespace */
+	size_t len = strlen(buf);
+	while (len > 0 && (buf[len - 1] == ')' || isspace((unsigned char)buf[len - 1])))
+		buf[--len] = '\0';
+	return(len > 0 ? buf : NULL);
+}
 
 void HTMLAnchorBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *value;
@@ -124,7 +166,9 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 	if (val == NULL && env->tag != NULL && HTMLTagToID(env->tag) == TAG_FONT)
 		val = MLFindAttribute(p, "color");
 
-	if (val != NULL && *val != '\0' && GUIGetNamedColor(li->wd, val, &pixel) == 0) {
+	char fg_buf[128];
+	const char *fg_tok = HTMLResolveCSSColorToken(val, fg_buf, sizeof(fg_buf));
+	if (fg_tok != NULL && GUIGetNamedColor(li->wd, (char *)fg_tok, &pixel) == 0) {
 		env->has_fg = true;
 		env->fg = pixel;
 	}
@@ -141,13 +185,18 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 		size_t i = 0;
 		while (*val == ' ' || *val == '\t')
 			val++;
-		if (strncasecmp(val, "rgb(", 4) == 0) {
-			while (val[i] && val[i] != ')' && i < sizeof(tok) - 2) {
+		if (strncasecmp(val, "rgb(", 4) == 0 || strncasecmp(val, "var(", 4) == 0) {
+			int parens = 0;
+			while (val[i] && i < sizeof(tok) - 2) {
+				if (val[i] == '(') parens++;
+				else if (val[i] == ')') {
+					tok[i++] = ')';
+					if (--parens <= 0) break;
+					continue;
+				}
 				tok[i] = val[i];
 				i++;
 			}
-			if (val[i] == ')')
-				tok[i++] = ')';
 		} else {
 			while (val[i] && !isspace((unsigned char)val[i]) && i < sizeof(tok) - 1) {
 				tok[i] = val[i];
@@ -156,7 +205,9 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 		}
 
 		tok[i] = '\0';
-		if (tok[0] != '\0' && GUIGetNamedColor(li->wd, tok, &pixel) == 0) {
+		char bg_buf[128];
+		const char *bg_tok = HTMLResolveCSSColorToken(tok, bg_buf, sizeof(bg_buf));
+		if (bg_tok != NULL && GUIGetNamedColor(li->wd, (char *)bg_tok, &pixel) == 0) {
 			env->has_bg = true;
 			env->bg = pixel;
 			if (env->tag != NULL && HTMLTagToID(env->tag) == TAG_BODY) {
@@ -207,8 +258,11 @@ void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 				dashed = true;
 			} else if (strcasecmp(start, "solid") == 0) {
 				dashed = false;
-			} else if (GUIGetNamedColor(li->wd, start, &pixel) == 0) {
-				bcol = pixel;
+			} else if (strncasecmp(start, "var(", 4) != 0) {
+				char b_buf[128];
+				const char *b_tok = HTMLResolveCSSColorToken(start, b_buf, sizeof(b_buf));
+				if (b_tok != NULL && GUIGetNamedColor(li->wd, (char *)b_tok, &pixel) == 0)
+					bcol = pixel;
 			}
 		}
 		env->has_border = true;

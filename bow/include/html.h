@@ -297,7 +297,9 @@ struct HTMLInfoP
   bool        flowDebug;
   bool        constraintDebug;
   bool        printTags;            /* print tag and data hierarchy */
-  bool 		  is_repainting;
+  XtIntervalId 	repaint_tid;
+  bool		  repaint_pending;
+  bool        is_repainting;
 };
 
 typedef enum
@@ -401,6 +403,7 @@ void HTMLAddAnchor(HTMLInfo, HTMLBox, char *, MLElement);
  */
 void HTMLSetFinalPosition(HTMLInfo);
 void HTMLRepaintFromDOM(HTMLInfo);
+void HTMLScheduleRepaintFromDOM(HTMLInfo);
 
 /*
  * flow.c

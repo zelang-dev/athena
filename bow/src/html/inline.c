@@ -146,7 +146,7 @@ void InlineResizeCallback(BowGUI wd, void *closure, unsigned int width, unsigned
 		} else {
 			isp->delayed = false;
 			if (isp->li && !isp->li->is_repainting) {
-				HTMLRepaintFromDOM(isp->li);
+				HTMLScheduleRepaintFromDOM(isp->li);
 			}
 		}
 	}
@@ -680,7 +680,7 @@ void HTMLCanvasResize(int w, int h) {
 		if (li->dpy != NULL && li->win != None) {
 			XClearWindow(li->dpy, li->win);
 		}
-		HTMLRepaintFromDOM(li);
+		HTMLScheduleRepaintFromDOM(li);
 	}
 }
 
