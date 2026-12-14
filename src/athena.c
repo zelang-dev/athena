@@ -2345,10 +2345,7 @@ FORCEINLINE void ats_video_assign(ats_t *av, ats_t *to) {
 }
 
 FORCEINLINE int ats_video_set(ats_t *ui, ats_wnd on, char *path) {
-	if (load_video(ui, on, path))
-		return 1;
-
-	return 0;
+	return ats_webvideo_set(ui, on, path, NULL);
 }
 
 static void ats_clipboard_persist(ats_t *ui) {
@@ -2386,26 +2383,7 @@ static void ats_clipboard_persist(ats_t *ui) {
 void ats_close(ats_t *ui) {
 	if (ui) {
 		if (ui->av.video_set) {
-			ui->av.video_set = false;
-			if (ui->app->is_video) {
-				pthread_mutex_lock(&ui->app->ats->av.media_mutex);
-				ui->app->ats->av.quit = true;
-				pthread_mutex_unlock(&ui->app->ats->av.media_mutex);
-				usleep(20000);
-				if (!ui->app->ats->av.finished)
-					pthread_cancel(ui->app->ats->av.media_tid);
-
-				pthread_join(ui->app->ats->av.media_tid, NULL);
-				pthread_mutex_destroy(&ui->app->ats->av.media_mutex);
-			} else {
-				ui->av.quit = true;
-				usleep(20000);
-				if (!ui->av.finished)
-					pthread_cancel(ui->av.media_tid);
-
-				pthread_join(ui->av.media_tid, NULL);
-				pthread_mutex_destroy(&ui->av.media_mutex);
-			}
+			ats_video_shutdown(&ui->app->ats->av);
 		}
 
 		if (ui->bar_info) {
@@ -2451,12 +2429,7 @@ void ats_close(ats_t *ui) {
 
 void ats_destroy(ats_t *ui) {
 	if (ui->av.video_set) {
-		pthread_mutex_lock(&ui->av.media_mutex);
-		ui->av.video_set = false;
-		ui->av.quit = true;
-		pthread_mutex_unlock(&ui->av.media_mutex);
-		pthread_join(ui->av.media_tid, NULL);
-		pthread_mutex_destroy(&ui->av.media_mutex);
+		ats_video_shutdown(&ui->av);
 	}
 
 	if (ui->icon_pixmap)

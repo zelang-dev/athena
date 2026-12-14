@@ -458,6 +458,10 @@ void HTMLCanvasFlush(void);
 void HTMLCanvasGetBounds(int *x, int *y, int *w, int *h);
 void HTMLCanvasFillPolygon(XPoint *pts, int npts, const char *color_str);
 void HTMLSvgData(HTMLInfo li, HTMLEnv env, MLElement p);
+void HTMLVideoBegin(HTMLInfo, HTMLEnv, MLElement);
+void HTMLVideoEnd(HTMLInfo, HTMLEnv, MLElement);
+void HTMLVideoFillData(HTMLInfo, HTMLEnv, MLElement);
+void HTMLVideoSource(HTMLInfo, HTMLEnv, MLElement);
 
 /*
  * script.c

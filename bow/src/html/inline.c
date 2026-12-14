@@ -65,9 +65,6 @@ static void AddInline(HTMLInline);
 
 static void HandleInlineReload(HTMLInfo, BowRequest *);
 
-/*
- * InlineContinue
- */
 static void InlineContinue(HTMLInline isp){
 	if (isp->delayed) {
 		isp->delayed = false;
@@ -76,9 +73,6 @@ static void InlineContinue(HTMLInline isp){
 	return;
 }
 
-/*
- * SetupInline
- */
 static void SetupInline(HTMLInfo li, HTMLBox box) {
 	HTMLInline isp = (HTMLInline)box->closure;
 
@@ -88,9 +82,6 @@ static void SetupInline(HTMLInfo li, HTMLBox box) {
 	}
 }
 
-/*
- * DestroyInline
- */
 static void DestroyInline(HTMLInfo li, HTMLBox box) {
 	HTMLInline isp = (HTMLInline)box->closure;
 
@@ -108,9 +99,6 @@ static void DestroyInline(HTMLInfo li, HTMLBox box) {
 	}
 }
 
-/*
- * AddInline
- */
 static void AddInline(HTMLInline isp) {
 	HTMLBox box;
 
@@ -131,9 +119,6 @@ static void AddInline(HTMLInline isp) {
 	HTMLEnvAddBox(isp->li, isp->env, box);
 }
 
-/*
- * InlineResizeCallback
- */
 void InlineResizeCallback(BowGUI wd, void *closure, unsigned int width, unsigned int height) {
 	HTMLInline isp = (HTMLInline)closure;
 
@@ -152,9 +137,6 @@ void InlineResizeCallback(BowGUI wd, void *closure, unsigned int width, unsigned
 	}
 }
 
-/*
- * InlineSelectCallback
- */
 static bool InlineSelectCallback(void *closure, int x, int y, char *action) {
 	HTMLInline isp = (HTMLInline)closure;
 	HTMLAnchor a;
@@ -211,40 +193,22 @@ static bool InlineMotionCallback(void *closure, int x, int y) {
 	return(true);
 }
 
-/*
- * ImgMessage
- */
 static void ImgMessage(void *closure, char *message) {
 	HTMLInline isp = (HTMLInline)closure;
 
 	if (isp->li->wn != NULL) RenderSendMessage(isp->li->wn, message);
-	return;
 }
 
-/*
- * ImgEnd
- */
 static void ImgEnd(void *closure) {
 	HTMLInline isp = (HTMLInline)closure;
 	RenderEnd(isp->wn);
-	return;
 }
 
-/*
- * ImgAdd
- */
-static void
-ImgAdd(closure)
-void *closure;
-{
+static void ImgAdd(void *closure) {
 	HTMLInline isp = (HTMLInline)closure;
 	RenderAdd(isp->wn);
-	return;
 }
 
-/*
- * ImgInit
- */
 static int ImgInit(BowSink wp, void *closure) {
 	HTMLInline isp = (HTMLInline)closure;
 	BowRenderHooks *rh;
@@ -276,25 +240,17 @@ static int ImgInit(BowSink wp, void *closure) {
 	return(0);
 }
 
-/*
- * HTMLInlineToBox
- */
 HTMLBox HTMLInlineToBox(HTMLInline is) {
 	return(is->box);
 }
 
-/*
- * HTMLInlineToInfo
- */
 HTMLInfo HTMLInlineToInfo(HTMLInline is) {
 	return(is->li);
 }
 
-/*
- * HTMLInlineDestroy
- */
 void HTMLInlineDestroy(HTMLInline is) {
 }
+
 /*
  * Normalize protocol-relative URLs ("https://wikimedia.org...") using li->burl's scheme.
  */
@@ -424,9 +380,6 @@ HTMLInline HTMLCreateInline(HTMLInfo li, HTMLEnv env, char *url,
 	return(isp);
 }
 
-/*
- * HTMLImg
- */
 void HTMLImg(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *url;
 	HTMLInlineInfo ii;
@@ -466,9 +419,6 @@ HTMLInsertStatus HTMLImgInsert(HTMLInfo li, HTMLEnv env, MLElement p) {
 	return(HTMLInsertOK);
 }
 
-/*
- * HandleInlineReload
- */
 static void HandleInlineReload(HTMLInfo li, BowRequest *wr) {
 	char *xurl;
 
@@ -857,6 +807,175 @@ void HTMLSvgData(HTMLInfo li, HTMLEnv env, MLElement p) {
 	box->render = RenderInlineSVG;
 	box->destroy = DestroyInlineSVG;
 	box->closure = sd;
+
+	HTMLEnvAddBox(li, env, box);
+}
+
+typedef struct {
+	HTMLInfo     li;
+	HTMLBox      box;
+	ats_t        video_ui;
+	char *src;
+	unsigned int width;
+	unsigned int height;
+	bool         has_explicit_w;
+	bool         has_explicit_h;
+	bool         autoplay;
+	bool         loop;
+	bool         muted;
+	bool         controls;
+	bool         initialized;
+} HTMLVideoData;
+
+/* Preserves active playback across HTMLRepaintFromDOM cycles */
+static HTMLVideoData *g_saved_video = NULL;
+static HTMLVideoData *g_current_video = NULL;
+
+static void SetupVideoBox(HTMLInfo li, HTMLBox box) {
+	HTMLVideoData *vd = (HTMLVideoData *)box->closure;
+	if (!vd || !vd->video_ui.av.media_area)
+		return;
+
+	Widget w = vd->video_ui.av.media_area;
+	if (!XtIsRealized(w))
+		XtRealizeWidget(w);
+
+	XtMoveWidget(w, (Position)box->x, (Position)box->y);
+	XtResizeWidget(w, (Dimension)vd->width, (Dimension)vd->height, 0);
+	XtMapWidget(w);
+
+	vd->video_ui.av.win = XtWindow(w);
+	if (!vd->video_ui.av.gc && vd->video_ui.av.win) {
+		vd->video_ui.av.gc = XCreateGC(vd->video_ui.av.display, vd->video_ui.av.win, 0, NULL);
+	}
+}
+
+static void DestroyVideoBox(HTMLInfo li, HTMLBox box) {
+	HTMLVideoData *vd = (HTMLVideoData *)box->closure;
+	if (!vd)
+		return;
+
+	if (g_current_video == vd)
+		g_current_video = NULL;
+
+	/* During DOM repaint, detach live playback so it survives into HTMLVideoBegin */
+	if (li && li->is_repainting && vd->initialized) {
+		if (g_saved_video != NULL) {
+			ats_video_shutdown(&g_saved_video->video_ui.av);
+			if (g_saved_video->video_ui.av.media_area)
+				XtDestroyWidget(g_saved_video->video_ui.av.media_area);
+			free(g_saved_video->src);
+			free(g_saved_video);
+		}
+		g_saved_video = vd;
+		return;
+	}
+
+	ats_video_shutdown(&vd->video_ui.av);
+	if (vd->video_ui.av.media_area) {
+		XtDestroyWidget(vd->video_ui.av.media_area);
+		vd->video_ui.av.media_area = NULL;
+	}
+	free(vd->src);
+	free(vd);
+}
+
+void HTMLVideoSource(HTMLInfo li, HTMLEnv env, MLElement p) {
+	(void)env;
+	if (!g_current_video || g_current_video->src != NULL)
+		return;
+
+	char *src = MLFindAttribute(p, "src");
+	if (src && *src) {
+		char *norm = normalize_inline_url(li, src);
+		if (norm)
+			g_current_video->src = strdup(norm);
+	}
+}
+
+void HTMLVideoFillData(HTMLInfo li, HTMLEnv env, MLElement p) {
+	(void)li; (void)env; (void)p;
+	/* Ignore fallback text inside <video>...</video> when video is supported */
+}
+
+void HTMLVideoBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLVideoData *vd = NULL;
+	int w = MLAttributeToInt(p, "width");
+	int h = MLAttributeToInt(p, "height");
+	char *raw_src = MLFindAttribute(p, "src");
+	char *norm_src = raw_src ? normalize_inline_url(li, raw_src) : NULL;
+
+	/* Reuse live video instance if we are inside HTMLRepaintFromDOM */
+	if (li->is_repainting && g_saved_video != NULL) {
+		vd = g_saved_video;
+		g_saved_video = NULL;
+		vd->li = li;
+		if (w > 0) { vd->width = (unsigned int)w; vd->has_explicit_w = true; }
+		if (h > 0) { vd->height = (unsigned int)h; vd->has_explicit_h = true; }
+	} else {
+		if (g_saved_video != NULL) {
+			ats_video_shutdown(&g_saved_video->video_ui.av);
+			if (g_saved_video->video_ui.av.media_area)
+				XtDestroyWidget(g_saved_video->video_ui.av.media_area);
+			free(g_saved_video->src);
+			free(g_saved_video);
+			g_saved_video = NULL;
+		}
+
+		vd = (HTMLVideoData *)calloc(1, sizeof(HTMLVideoData));
+		vd->li = li;
+		vd->has_explicit_w = (w > 0);
+		vd->has_explicit_h = (h > 0);
+		vd->width = (w > 0) ? (unsigned int)w : 300;
+		vd->height = (h > 0) ? (unsigned int)h : 150;
+		vd->autoplay = (MLFindAttribute(p, "autoplay") != NULL);
+		vd->loop = (MLFindAttribute(p, "loop") != NULL);
+		vd->muted = (MLFindAttribute(p, "muted") != NULL);
+		vd->controls = (MLFindAttribute(p, "controls") != NULL);
+		if (norm_src && *norm_src)
+			vd->src = strdup(norm_src);
+	}
+
+	g_current_video = vd;
+	env->closure = vd;
+}
+
+void HTMLVideoEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
+	HTMLVideoData *vd = (HTMLVideoData *)env->closure;
+	(void)p;
+	g_current_video = NULL;
+
+	if (!vd)
+		return;
+
+	/* Initialize FFmpeg + ALSA + Athena child widget if not already running */
+	if (!vd->initialized && vd->src && *vd->src && li->widget) {
+		ats_video_opts opts = {0};
+		opts.width = vd->has_explicit_w ? (int)vd->width : 0;
+		opts.height = vd->has_explicit_h ? (int)vd->height : 0;
+		opts.autoplay = vd->autoplay;
+		opts.loop = vd->loop;
+		opts.muted = vd->muted;
+		opts.controls = vd->controls;
+		opts.embedded_in_dom = true;
+
+		if (ats_webvideo_set(&vd->video_ui, li->widget, vd->src, &opts)) {
+			vd->initialized = true;
+			if (!vd->has_explicit_w && vd->video_ui.av.canvas_w > 0)
+				vd->width = (unsigned int)vd->video_ui.av.canvas_w;
+			if (!vd->has_explicit_h && vd->video_ui.av.canvas_h > 0)
+				vd->height = (unsigned int)vd->video_ui.av.canvas_h;
+		}
+	}
+
+	HTMLBox box = HTMLCreateBox(li, env);
+	vd->box = box;
+	box->width = vd->width;
+	box->height = vd->height;
+	box->baseline = vd->height;
+	box->setup = SetupVideoBox;
+	box->destroy = DestroyVideoBox;
+	box->closure = vd;
 
 	HTMLEnvAddBox(li, env, box);
 }

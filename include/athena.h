@@ -463,9 +463,44 @@ typedef struct {
 	double audio_clock;
 	volatile bool seek_requested, quit, has_audio, finished;
 
+	// html5/javascript <video> integration
+	bool muted;
+	bool loop;
+	bool show_controls;
+	bool embedded_in_dom;
+	int  video_width;
+	int  video_height;
+	void *user_data;
+	void *on_loadedmetadata;
+	void *on_timeupdate;
+	void *on_play;
+	void *on_pause;
+	void *on_ended;
+	void *on_volumechange;
+
 	// Native ALSA Sound Device
 	snd_pcm_t *pcm_handle;
 } ats_video_info;
+
+typedef void (*_html5_cb)(ats_video_info *, void *);
+
+// ffmpeg to html5/javascript <video> tag
+typedef struct {
+	int  width;          /* 0 = stream width (fallback 300) */
+	int  height;         /* 0 = stream height (fallback 150) */
+	bool autoplay;
+	bool loop;
+	bool muted;
+	bool controls;
+	bool embedded_in_dom;/* true when hosted inside libhtml5 scrolling document */
+	void *userdata;
+	_html5_cb on_loadedmetadata;
+	_html5_cb on_timeupdate;
+	_html5_cb on_play;
+	_html5_cb on_pause;
+	_html5_cb on_ended;
+	_html5_cb on_volumechange;
+} ats_video_opts;
 
 typedef struct {
 	/* `Application` main Window handle */
@@ -807,6 +842,8 @@ C_API Pixmap ats_image_get(ats_wnd alpha, Display *dpy, const char *filename,
 	unsigned char *memoryimage, int imagelen);
 C_API ats_wnd ats_anyimage_set(ats_t *ui, ats_wnd on, char *path);
 
+C_API int ats_webvideo_set(ats_t *ui, ats_wnd on, const char *url, const ats_video_opts *opts);
+C_API void ats_video_shutdown(ats_video_info *ctx);
 C_API void ats_video_assign(ats_t *av, ats_t *to);
 C_API int ats_video_set(ats_t *ui, ats_wnd on, char *path);
 C_API ats_wnd ats_videobox_set(ats_wnd on, ats_wnd vertTo, ats_wnd horizTo);
