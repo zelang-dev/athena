@@ -462,6 +462,11 @@ void HTMLVideoBegin(HTMLInfo, HTMLEnv, MLElement);
 void HTMLVideoEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLVideoFillData(HTMLInfo, HTMLEnv, MLElement);
 void HTMLVideoSource(HTMLInfo, HTMLEnv, MLElement);
+ats_video_info *HTMLVideoGetInfo(HTMLBox box);
+void HTMLVideoSetCallbacks(HTMLBox box, void *userdata,
+	_html5_cb on_meta, _html5_cb on_time, _html5_cb on_play,
+	_html5_cb on_pause, _html5_cb on_ended, _html5_cb on_vol);
+void HTMLVideoReloadSrc(HTMLInfo li, HTMLBox box, const char *new_src);
 
 /*
  * script.c

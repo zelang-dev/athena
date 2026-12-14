@@ -42,11 +42,421 @@ static JSValue js_canvas_get_height(JSContext *ctx, JSValueConst this_val);
 static JSValue js_canvas_set_height(JSContext *ctx, JSValueConst this_val, JSValueConst val);
 // Create CanvasRenderingContext2D object
 static JSValue create_canvas_context(JSContext *ctx, JSValue obj);
+static void dispatch_dom_event_internal(JSContext *ctx, HtmlDom_t *target, const char *type, JSValueConst event_obj);
+static void dump_js_exception(JSContext *ctx, const char *prefix, JSValueConst v);
+
 extern void HTMLCanvasResize(int w, int h);
 extern void HTMLCanvasClearRect(int x, int y, int w, int h);
 extern void HTMLCanvasStrokeSegments(XSegment *segs, int nsegs, const char *color_str);
 extern void HTMLCanvasFlush(void);
 extern void HTMLCanvasGetBounds(int *x, int *y, int *w, int *h);
+
+/* HTMLVideoElement Bindings */
+
+extern void anyvideo_play(ats_video_info *ctx);
+extern void anyvideo_pause(ats_video_info *ctx);
+extern void anyvideo_seek(ats_video_info *ctx, double seconds);
+extern void anyvideo_set_volume(ats_video_info *ctx, float vol);
+extern void anyvideo_set_muted(ats_video_info *ctx, bool muted);
+extern double anyvideo_get_current_time(ats_video_info *ctx);
+extern double anyvideo_get_duration(ats_video_info *ctx);
+
+static void js_object_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func) {
+	(void)rt;
+	(void)val;
+	(void)mark_func;
+}
+
+static void js_object_finalizer(JSRuntime *rt, JSValue val) {
+	(void)rt;
+	(void)val;
+}
+
+static void canvas_finalizer(JSRuntime *rt, JSValue val) {
+	(void)rt;
+	(void)val;
+}
+
+static JSClassDef js_dom_obs_class = {"MutationObserver"};
+static JSClassDef js_dom_node_class = {
+	"HTMLHtmlElement",
+	.finalizer = js_object_finalizer,
+	.gc_mark = js_object_mark,
+};
+
+static JSClassDef js_dom_canvas_class = {
+	"CanvasRenderingContext2D",
+	.finalizer = canvas_finalizer
+};
+
+static JSClassDef js_dom_video_class = {
+	"HTMLVideoElement",
+	.finalizer = js_object_finalizer,
+	.gc_mark = js_object_mark,
+};
+/*
+static JSClassDef js_dom_audio_class = {
+	"HTMLAudioElement",
+	.finalizer = js_object_finalizer,
+	.gc_mark = js_object_mark,
+};
+*/
+
+static ats_video_info *get_video_info_from_node(HtmlDom_t *node) {
+	if (!node || !node->box)
+		return NULL;
+	return HTMLVideoGetInfo(node->box);
+}
+
+/* Main-thread Xt callback invoked by anyvideo_emit_event() */
+static void qjs_video_event_bridge(ats_video_info *vctx, void *userdata, const char *ev_name) {
+	(void)vctx;
+	HtmlDom_t *node = (HtmlDom_t *)userdata;
+	JSContext *ctx = gl_ctx.ctx;
+	if (!ctx || !node || !ev_name)
+		return;
+
+	JSValue target_js = create_js_dom_wrapper(ctx, node);
+	JSValue ev_obj = JS_NewObject(ctx);
+	JS_SetPropertyStr(ctx, ev_obj, "type", JS_NewString(ctx, ev_name));
+	JS_SetPropertyStr(ctx, ev_obj, "bubbles", JS_FALSE);
+	JS_SetPropertyStr(ctx, ev_obj, "cancelable", JS_FALSE);
+	JS_SetPropertyStr(ctx, ev_obj, "target", JS_DupValue(ctx, target_js));
+	JS_SetPropertyStr(ctx, ev_obj, "currentTarget", JS_DupValue(ctx, target_js));
+
+	/* 1. Fire inline on<event> property (e.g. video.ontimeupdate = ...) */
+	char prop_name[32];
+	snprintf(prop_name, sizeof(prop_name), "on%s", ev_name);
+	JSValue handler = JS_GetPropertyStr(ctx, target_js, prop_name);
+	if (JS_IsFunction(ctx, handler)) {
+		JSValue ret = JS_Call(ctx, handler, target_js, 1, &ev_obj);
+		if (JS_IsException(ret))
+			dump_js_exception(ctx, "Video Handler Exception", ret);
+		JS_FreeValue(ctx, ret);
+	}
+	JS_FreeValue(ctx, handler);
+
+	/* 2. Fire addEventListener(ev_name, ...) listeners */
+	dispatch_dom_event_internal(ctx, node, ev_name, ev_obj);
+
+	JS_FreeValue(ctx, ev_obj);
+	JS_FreeValue(ctx, target_js);
+
+	JSContext *pctx;
+	while (JS_ExecutePendingJob(JS_GetRuntime(ctx), &pctx) > 0)
+		;
+}
+
+static void qjs_on_video_loadedmetadata(ats_video_info *v, void *u) { qjs_video_event_bridge(v, u, "loadedmetadata"); }
+static void qjs_on_video_timeupdate(ats_video_info *v, void *u) { qjs_video_event_bridge(v, u, "timeupdate"); }
+static void qjs_on_video_play(ats_video_info *v, void *u) { qjs_video_event_bridge(v, u, "play"); }
+static void qjs_on_video_pause(ats_video_info *v, void *u) { qjs_video_event_bridge(v, u, "pause"); }
+static void qjs_on_video_ended(ats_video_info *v, void *u) { qjs_video_event_bridge(v, u, "ended"); }
+static void qjs_on_video_volumechange(ats_video_info *v, void *u) { qjs_video_event_bridge(v, u, "volumechange"); }
+
+void qjs_video_attach_node(HtmlDom_t *node) {
+	if (!node || !node->box)
+		return;
+	HTMLVideoSetCallbacks(node->box, node,
+		qjs_on_video_loadedmetadata,
+		qjs_on_video_timeupdate,
+		qjs_on_video_play,
+		qjs_on_video_pause,
+		qjs_on_video_ended,
+		qjs_on_video_volumechange);
+}
+
+/* ============================================================================
+ * HTMLVideoElement Methods: play(), pause(), load()
+ * ============================================================================ */
+
+static JSValue js_video_play(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	(void)argc; (void)argv;
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	if (!node)
+		return JS_UNDEFINED;
+
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v) {
+		anyvideo_play(v);
+	} else {
+		/* Called before layout: set autoplay attribute so HTMLVideoEnd starts playing */
+		dom_set_attr(node, "autoplay", "true");
+	}
+
+	/* Return a resolved Promise per HTML5 HTMLMediaElement.play() spec */
+	JSValue resolving[2];
+	JSValue promise = JS_NewPromiseCapability(ctx, resolving);
+	if (!JS_IsException(promise)) {
+		JSValue undef = JS_UNDEFINED;
+		JSValue r = JS_Call(ctx, resolving[0], JS_UNDEFINED, 1, &undef);
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, resolving[0]);
+		JS_FreeValue(ctx, resolving[1]);
+	}
+	return promise;
+}
+
+static JSValue js_video_pause(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	(void)ctx; (void)argc; (void)argv;
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	if (!node)
+		return JS_UNDEFINED;
+
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v) {
+		anyvideo_pause(v);
+	} else {
+		dom_remove_attr(node, "autoplay");
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_load(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	(void)ctx; (void)argc; (void)argv;
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	if (!node)
+		return JS_UNDEFINED;
+
+	const char *src = dom_get_attr(node, "src");
+	if (src && *src && node->box && gl_ctx.web && gl_ctx.web->active_html) {
+		HTMLVideoReloadSrc((HTMLInfo)gl_ctx.web->active_html, node->box, src);
+		qjs_video_attach_node(node);
+	}
+	return JS_UNDEFINED;
+}
+
+/* ============================================================================
+ * HTMLVideoElement Properties (Getters & Setters)
+ * ============================================================================ */
+
+static JSValue js_video_get_src(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	if (!node)
+		return JS_NewString(ctx, "");
+	const char *val = dom_get_attr(node, "src");
+	return JS_NewString(ctx, val ? val : "");
+}
+
+static JSValue js_video_set_src(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	if (!node)
+		return JS_UNDEFINED;
+
+	const char *str = JS_ToCString(ctx, val);
+	if (str) {
+		dom_set_attr(node, "src", str);
+		if (node->box && gl_ctx.web && gl_ctx.web->active_html) {
+			HTMLVideoReloadSrc((HTMLInfo)gl_ctx.web->active_html, node->box, str);
+			qjs_video_attach_node(node);
+		}
+		JS_FreeCString(ctx, str);
+		notify_mutation("attributes", node);
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_current_time(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewFloat64(ctx, v ? anyvideo_get_current_time(v) : 0.0);
+}
+
+static JSValue js_video_set_current_time(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	double sec = 0.0;
+	if (JS_ToFloat64(ctx, &sec, val) < 0)
+		return JS_EXCEPTION;
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v)
+		anyvideo_seek(v, sec);
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_duration(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewFloat64(ctx, v ? anyvideo_get_duration(v) : 0.0);
+}
+
+static JSValue js_video_get_paused(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	if (!v)
+		return JS_NewBool(ctx, !dom_has_attr(node, "autoplay"));
+	return JS_NewBool(ctx, v->state != STATE_PLAYING);
+}
+
+static JSValue js_video_get_ended(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	if (!v)
+		return JS_FALSE;
+	double dur = anyvideo_get_duration(v);
+	double cur = anyvideo_get_current_time(v);
+	return JS_NewBool(ctx, v->state == STATE_STOPPED && dur > 0.0 && cur >= dur - 0.1);
+}
+
+static JSValue js_video_get_volume(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewFloat64(ctx, v ? (double)v->volume : 0.5);
+}
+
+static JSValue js_video_set_volume(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	double vol = 0.5;
+	if (JS_ToFloat64(ctx, &vol, val) < 0)
+		return JS_EXCEPTION;
+	if (vol < 0.0 || vol > 1.0)
+		return JS_ThrowRangeError(ctx, "Volume must be between 0.0 and 1.0");
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v)
+		anyvideo_set_volume(v, (float)vol);
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_muted(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewBool(ctx, v ? v->muted : dom_has_attr(node, "muted"));
+}
+
+static JSValue js_video_set_muted(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	bool m = JS_ToBool(ctx, val);
+	if (node) {
+		if (m) dom_set_attr(node, "muted", "true");
+		else dom_remove_attr(node, "muted");
+	}
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v)
+		anyvideo_set_muted(v, m);
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_loop(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewBool(ctx, v ? v->loop : dom_has_attr(node, "loop"));
+}
+
+static JSValue js_video_set_loop(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	bool lp = JS_ToBool(ctx, val);
+	if (node) {
+		if (lp) dom_set_attr(node, "loop", "true");
+		else dom_remove_attr(node, "loop");
+	}
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v) {
+		pthread_mutex_lock(&v->media_mutex);
+		v->loop = lp;
+		pthread_mutex_unlock(&v->media_mutex);
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_controls(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewBool(ctx, v ? v->show_controls : dom_has_attr(node, "controls"));
+}
+
+static JSValue js_video_set_controls(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	bool ctrl = JS_ToBool(ctx, val);
+	if (node) {
+		if (ctrl) dom_set_attr(node, "controls", "true");
+		else dom_remove_attr(node, "controls");
+	}
+
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v) {
+		pthread_mutex_lock(&v->media_mutex);
+		v->show_controls = ctrl;
+		v->controls_visible = ctrl ? 1 : 0;
+		pthread_mutex_unlock(&v->media_mutex);
+	}
+
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_video_width(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewInt32(ctx, v ? v->video_width : 0);
+}
+
+static JSValue js_video_get_video_height(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	return JS_NewInt32(ctx, v ? v->video_height : 0);
+}
+
+static JSValue js_video_get_width(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v && v->canvas_w > 0)
+		return JS_NewInt32(ctx, v->canvas_w);
+	const char *w = node ? dom_get_attr(node, "width") : NULL;
+	return JS_NewInt32(ctx, (w && atoi(w) > 0) ? atoi(w) : 300);
+}
+
+static JSValue js_video_set_width(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	int32_t w = 300;
+	if (JS_ToInt32(ctx, &w, val) < 0)
+		return JS_EXCEPTION;
+	if (w > 0 && node) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%d", w);
+		dom_set_attr(node, "width", buf);
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_get_height(JSContext *ctx, JSValueConst this_val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	ats_video_info *v = get_video_info_from_node(node);
+	if (v && v->canvas_h > 0)
+		return JS_NewInt32(ctx, v->canvas_h);
+	const char *h = node ? dom_get_attr(node, "height") : NULL;
+	return JS_NewInt32(ctx, (h && atoi(h) > 0) ? atoi(h) : 150);
+}
+
+static JSValue js_video_set_height(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+	HtmlDom_t *node = JS_GetOpaque(this_val, gl_ctx.video_class_id);
+	int32_t h = 150;
+	if (JS_ToInt32(ctx, &h, val) < 0)
+		return JS_EXCEPTION;
+	if (h > 0 && node) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%d", h);
+		dom_set_attr(node, "height", buf);
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue js_video_can_play_type(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+	(void)this_val;
+	if (argc < 1)
+		return JS_NewString(ctx, "");
+	const char *mime = JS_ToCString(ctx, argv[0]);
+	const char *res = "";
+	if (mime) {
+		if (strstr(mime, "video/mp4") || strstr(mime, "video/webm") ||
+			strstr(mime, "video/ogg") || strstr(mime, "video/x-matroska") ||
+			strstr(mime, "video/avi") || strstr(mime, "video/quicktime")) {
+			res = "probably";
+		} else if (strncmp(mime, "video/", 6) == 0) {
+			res = "maybe";
+		}
+		JS_FreeCString(ctx, mime);
+	}
+
+	return JS_NewString(ctx, res);
+}
 
 void bow_jsMessage_set(jsMessage_cb cb, void *closure) {
 	g_js_msg_cb = cb;
@@ -221,6 +631,30 @@ static void free_node_listeners(JSContext *ctx, HtmlDom_t *node) {
 		el = tmp;
 	}
 	node->listeners = NULL;
+	if (ctx && !JS_IsUndefined(node->js_onloadedmetadata)) {
+		JS_FreeValue(ctx, node->js_onloadedmetadata);
+		node->js_onloadedmetadata = JS_UNDEFINED;
+	}
+	if (ctx && !JS_IsUndefined(node->js_ontimeupdate)) {
+		JS_FreeValue(ctx, node->js_ontimeupdate);
+		node->js_ontimeupdate = JS_UNDEFINED;
+	}
+	if (ctx && !JS_IsUndefined(node->js_onplay)) {
+		JS_FreeValue(ctx, node->js_onplay);
+		node->js_onplay = JS_UNDEFINED;
+	}
+	if (ctx && !JS_IsUndefined(node->js_onpause)) {
+		JS_FreeValue(ctx, node->js_onpause);
+		node->js_onpause = JS_UNDEFINED;
+	}
+	if (ctx && !JS_IsUndefined(node->js_onended)) {
+		JS_FreeValue(ctx, node->js_onended);
+		node->js_onended = JS_UNDEFINED;
+	}
+	if (ctx && !JS_IsUndefined(node->js_onvolumechange)) {
+		JS_FreeValue(ctx, node->js_onvolumechange);
+		node->js_onvolumechange = JS_UNDEFINED;
+	}
 	if (ctx && !JS_IsUndefined(node->js_onclick)) {
 		JS_FreeValue(ctx, node->js_onclick);
 		node->js_onclick = JS_UNDEFINED;
@@ -1259,34 +1693,6 @@ uint8_t *JS_GetUint8Array(JSContext *ctx, size_t *pbyte_length, JSValueConst obj
 }
 #endif
 
-static void js_object_mark(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func) {
-	(void)rt;
-	(void)val;
-	(void)mark_func;
-}
-
-static void js_object_finalizer(JSRuntime *rt, JSValue val) {
-	(void)rt;
-	(void)val;
-}
-
-static void canvas_finalizer(JSRuntime *rt, JSValue val) {
-	(void)rt;
-	(void)val;
-}
-
-static JSClassDef js_dom_obs_class = {"JS_Observer"};
-static JSClassDef js_dom_node_class = {
-	"HtmlDom_t",
-	.finalizer = js_object_finalizer,
-	.gc_mark = js_object_mark,
-};
-static JSClassDef js_dom_canvas_class = {
-	"JS_Canvas",
-	.finalizer = canvas_finalizer
-};
-
-
 static void push_log(bow_t web, const char *text) {
 	if (!web || !web->qjs || !text)
 		return;
@@ -1427,6 +1833,33 @@ static JSValue create_js_dom_wrapper(JSContext *ctx, HtmlDom_t *node) {
 			JS_NewCFunction(ctx, js_canvas_get_context, "getContext", 1));
 		JS_SetPropertyStr(ctx, obj, "getBoundingClientRect",
 			JS_NewCFunction(ctx, js_getBoundingRect, "getBoundingClientRect", 0));
+	} else if (node->tag_id == TAG_VIDEO) {
+		obj = JS_NewObjectClass(ctx, gl_ctx.video_class_id);
+		if (JS_IsException(obj))
+			return obj;
+
+		JS_SetOpaque(obj, node);
+		define_accessor(ctx, obj, "src", js_video_get_src, js_video_set_src);
+		define_accessor(ctx, obj, "currentTime", js_video_get_current_time, js_video_set_current_time);
+		define_accessor(ctx, obj, "duration", js_video_get_duration, NULL);
+		define_accessor(ctx, obj, "paused", js_video_get_paused, NULL);
+		define_accessor(ctx, obj, "ended", js_video_get_ended, NULL);
+		define_accessor(ctx, obj, "volume", js_video_get_volume, js_video_set_volume);
+		define_accessor(ctx, obj, "muted", js_video_get_muted, js_video_set_muted);
+		define_accessor(ctx, obj, "loop", js_video_get_loop, js_video_set_loop);
+		define_accessor(ctx, obj, "controls", js_video_get_controls, js_video_set_controls);
+		define_accessor(ctx, obj, "videoWidth", js_video_get_video_width, NULL);
+		define_accessor(ctx, obj, "videoHeight", js_video_get_video_height, NULL);
+		define_accessor(ctx, obj, "width", js_video_get_width, js_video_set_width);
+		define_accessor(ctx, obj, "height", js_video_get_height, js_video_set_height);
+		JS_SetPropertyStr(ctx, obj, "play",
+			JS_NewCFunction(ctx, js_video_play, "play", 0));
+		JS_SetPropertyStr(ctx, obj, "pause",
+			JS_NewCFunction(ctx, js_video_pause, "pause", 0));
+		JS_SetPropertyStr(ctx, obj, "load",
+			JS_NewCFunction(ctx, js_video_load, "load", 0));
+		JS_SetPropertyStr(ctx, obj, "canPlayType",
+			JS_NewCFunction(ctx, js_video_can_play_type, "canPlayType", 1));
 	} else {
 		obj = JS_NewObjectClass(ctx, gl_ctx.js_class_id);
 		if (JS_IsException(obj))
@@ -3633,14 +4066,17 @@ static void qjs_proto_init(JSContext *ctx, JSRuntime *rt) {
 	JS_NewClassID(rt, &gl_ctx.js_class_id);
 	JS_NewClassID(rt, &gl_ctx.observer_class_id);
 	JS_NewClassID(rt, &gl_ctx.canvas_class_id);
+	JS_NewClassID(rt, &gl_ctx.video_class_id);
 #else
 	JS_NewClassID(&gl_ctx.js_class_id);
 	JS_NewClassID(&gl_ctx.observer_class_id);
 	JS_NewClassID(&gl_ctx.canvas_class_id);
+	JS_NewClassID(&gl_ctx.video_class_id);
 #endif
 	JS_NewClass(rt, gl_ctx.js_class_id, &js_dom_node_class);
 	JS_NewClass(rt, gl_ctx.observer_class_id, &js_dom_obs_class);
 	JS_NewClass(rt, gl_ctx.canvas_class_id, &js_dom_canvas_class);
+	JS_NewClass(rt, gl_ctx.video_class_id, &js_dom_video_class);
 
 	JSValue proto = JS_NewObject(ctx);
 
@@ -3727,6 +4163,7 @@ static void qjs_proto_init(JSContext *ctx, JSRuntime *rt) {
 	JS_SetPropertyStr(ctx, proto, "dispatchEvent",
 		JS_NewCFunction(ctx, js_dom_dispatch_event, "dispatchEvent", 1));
 
+	JS_SetClassProto(ctx, gl_ctx.video_class_id, JS_DupValue(ctx, proto));
 	JS_SetClassProto(ctx, gl_ctx.canvas_class_id, JS_DupValue(ctx, proto));
 	JS_SetClassProto(ctx, gl_ctx.js_class_id, proto);
 }

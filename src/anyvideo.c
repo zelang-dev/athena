@@ -205,11 +205,19 @@ void ats_video_shutdown(ats_video_info *ctx) {
 	pthread_mutex_unlock(&ctx->media_mutex);
 
 	if (ctx->media_tid) {
-	/*	usleep(20000);
-		if (!ctx->finished)
+		struct timespec ts;
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_nsec += 150000000L; /* 150ms grace period */
+		if (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec += 1;
+			ts.tv_nsec -= 1000000000L;
+		}
+
+		if (pthread_timedjoin_np(ctx->media_tid, NULL, &ts) != 0) {
 			pthread_cancel(ctx->media_tid);
- 	*/
-		pthread_join(ctx->media_tid, NULL);
+			pthread_join(ctx->media_tid, NULL);
+		}
+
 		ctx->media_tid = 0;
 	}
 
@@ -836,7 +844,7 @@ int ats_webvideo_set(ats_t *ui, ats_wnd on, const char *url, const ats_video_opt
 			if (ui->av.show_controls)
 				media_hide_timer(&ui->av);
 
-			anyvideo_emit_event(&ui->av, (void (*)(ats_video_info *, void *))ui->av.on_loadedmetadata);
+			anyvideo_emit_event(&ui->av, (_html5_cb)ui->av.on_loadedmetadata);
 		}
 	}
 

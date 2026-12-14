@@ -4,6 +4,9 @@
  * libhtml5 - HTML->X renderer
  */
 
+#ifndef _GNU_SOURCE
+#	define _GNU_SOURCE
+#endif
 
 #include <stdio.h>
 
@@ -942,7 +945,6 @@ void HTMLVideoBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 void HTMLVideoEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	HTMLVideoData *vd = (HTMLVideoData *)env->closure;
-	(void)p;
 	g_current_video = NULL;
 
 	if (!vd)
@@ -978,4 +980,85 @@ void HTMLVideoEnd(HTMLInfo li, HTMLEnv env, MLElement p) {
 	box->closure = vd;
 
 	HTMLEnvAddBox(li, env, box);
+	dom_tagged(p, box, "id");
+}
+
+ats_video_info *HTMLVideoGetInfo(HTMLBox box) {
+	if (box && box->closure) {
+		HTMLVideoData *vd = (HTMLVideoData *)box->closure;
+		if (vd)
+			return &vd->video_ui.av;
+	}
+
+	return NULL;
+}
+
+void HTMLVideoSetCallbacks(HTMLBox box, void *userdata,
+	_html5_cb on_meta, _html5_cb on_time, _html5_cb on_play,
+	_html5_cb on_pause, _html5_cb on_ended, _html5_cb on_vol) {
+	if (box && box->closure) {
+		HTMLVideoData *vd = (HTMLVideoData *)box->closure;
+		if (vd) {
+			vd->video_ui.av.user_data = userdata;
+			vd->video_ui.av.on_loadedmetadata = on_meta;
+			vd->video_ui.av.on_timeupdate = on_time;
+			vd->video_ui.av.on_play = on_play;
+			vd->video_ui.av.on_pause = on_pause;
+			vd->video_ui.av.on_ended = on_ended;
+			vd->video_ui.av.on_volumechange = on_vol;
+			dom_tagged(vd->li->topenv->anchor, box, "id");
+		}
+	}
+}
+
+void HTMLVideoReloadSrc(HTMLInfo li, HTMLBox box, const char *new_src) {
+	HTMLVideoData *vd = (HTMLVideoData *)box->closure;
+	bool is_empty = vd == NULL;
+	if (g_saved_video != NULL) {
+		ats_video_shutdown(&g_saved_video->video_ui.av);
+		if (g_saved_video->video_ui.av.media_area)
+			XtDestroyWidget(g_saved_video->video_ui.av.media_area);
+		free(g_saved_video->src);
+		free(g_saved_video);
+		g_saved_video = NULL;
+	}
+
+	if (is_empty)
+		vd = (HTMLVideoData *)calloc(1, sizeof(HTMLVideoData));
+
+	MLElement p = li->topenv->anchor;
+	vd->li = li;
+	if (is_empty) {
+		vd->has_explicit_w = false;
+		vd->has_explicit_h = false;
+		vd->width = 300;
+		vd->height = 150;
+		vd->box = box;
+	}
+
+	vd->src = strdup(new_src);
+	vd->autoplay = (MLFindAttribute(p, "autoplay") != NULL);
+	vd->loop = (MLFindAttribute(p, "loop") != NULL);
+	vd->muted = (MLFindAttribute(p, "muted") != NULL);
+	vd->controls = (MLFindAttribute(p, "controls") != NULL);
+	if (!vd->initialized && vd->src && *vd->src && li->widget) {
+		ats_video_opts opts = {0};
+		opts.width = vd->has_explicit_w ? (int)vd->width : 0;
+		opts.height = vd->has_explicit_h ? (int)vd->height : 0;
+		opts.autoplay = vd->autoplay;
+		opts.loop = vd->loop;
+		opts.muted = vd->muted;
+		opts.controls = vd->controls;
+		opts.embedded_in_dom = true;
+		if (ats_webvideo_set(&vd->video_ui, li->widget, vd->src, &opts)) {
+			vd->initialized = true;
+			if (!vd->has_explicit_w && vd->video_ui.av.canvas_w > 0)
+				vd->width = (unsigned int)vd->video_ui.av.canvas_w;
+			if (!vd->has_explicit_h && vd->video_ui.av.canvas_h > 0)
+				vd->height = (unsigned int)vd->video_ui.av.canvas_h;
+			g_saved_video = vd;
+		}
+	}
+
+	box->closure = vd;
 }

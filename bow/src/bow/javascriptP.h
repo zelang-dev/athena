@@ -78,6 +78,10 @@ struct HtmlNode_S {
 	HtmlDom_t *last_child;
 	HtmlDom_t *next_sibling;
 
+	void *video_data;
+	JSValue js_onloadedmetadata, js_ontimeupdate, js_onplay,
+		js_onpause, js_onended, js_onvolumechange;
+
 	JSValue js_object;
 	JSValue js_onclick;
 	JS_Listener *listeners;
@@ -87,6 +91,7 @@ struct QJS_Info {
 	int scroll_offset_y, js_dom_count;
 	size_t js_buf_size, js_script_size;
 	JSClassID js_class_id, observer_class_id, canvas_class_id;
+	JSClassID video_class_id;
 	JSValue js_this;
 	JSValue js_obs;
 	char *js_buf;
