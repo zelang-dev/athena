@@ -115,46 +115,6 @@ bool HTMLIsHiddenElement(HTMLInfo li, MLElement p) {
 	return(false);
 }
 
-static bool HTMLIsInlineDisplay(HTMLInfo li, MLElement p) {
-	char *val = HTMLGetCSSProp(li, p, "display");
-	if (val == NULL)
-		return(false);
-
-	return(strcasecmp(val, "inline") == 0 ||
-		strcasecmp(val, "inline-block") == 0 ||
-		strcasecmp(val, "inline-flex") == 0 ||
-		strcasecmp(val, "inline-grid") == 0);
-}
-
-static bool HTMLIsBlockDisplay(HTMLInfo li, MLElement p) {
-	char *val = HTMLGetCSSProp(li, p, "display");
-	if (val == NULL)
-		return(false);
-
-	return(strcasecmp(val, "block") == 0 ||
-		strcasecmp(val, "flex") == 0 ||
-		strcasecmp(val, "grid") == 0);
-}
-
-static bool HTMLIsFlexRow(HTMLInfo li, MLElement p) {
-	char *disp = HTMLGetCSSProp(li, p, "display");
-	if (disp == NULL)
-		return(false);
-
-	if (strcasecmp(disp, "flex") == 0 || strcasecmp(disp, "inline-flex") == 0) {
-		char *fdir = HTMLGetCSSProp(li, p, "flex-direction");
-		return(fdir == NULL || strcasecmp(fdir, "row") == 0
-			|| strcasecmp(fdir, "row-reverse") == 0);
-	}
-
-	if (strcasecmp(disp, "grid") == 0 || strcasecmp(disp, "inline-grid") == 0) {
-		char *cols = HTMLGetCSSProp(li, p, "grid-template-columns");
-		return(cols != NULL && strchr(cols, ' ') != NULL);
-	}
-
-	return(false);
-}
-
 void HTMLResolveColor(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *val;
 	Pixel pixel;
@@ -465,6 +425,46 @@ void HTMLDivAddBox(HTMLInfo li, HTMLEnv env, HTMLBox box) {
 	}
 }
 
+static void HTMLApplyContainerLayout(HTMLInfo li, HTMLEnv env, MLElement p) {
+	CSSLayoutMetrics m;
+	char *style_attr = (p != NULL) ? MLFindAttribute(p, "style") : NULL;
+	unsigned int avail = HTMLGetMaxWidth(li, env->penv);
+
+	CSSResolveLayoutMetrics(li->css, li->selectors, style_attr, avail, &m);
+
+	if (m.width_px > 0)
+		env->css_width = m.width_px;
+	else if (m.width_pct > 0 && avail > 0)
+		env->css_width = (int)((avail * (unsigned int)m.width_pct) / 100);
+
+	bool self_flex_row =
+		((m.display == CSS_DISPLAY_FLEX || m.display == CSS_DISPLAY_INLINE_FLEX) &&
+			(m.flex_direction == CSS_FLEX_ROW || m.flex_direction == CSS_FLEX_ROW_REVERSE)) ||
+		((m.display == CSS_DISPLAY_GRID || m.display == CSS_DISPLAY_INLINE_GRID) &&
+			m.grid_cols > 1);
+
+	bool parent_flex_row = (env->penv != NULL && env->penv->is_flex_row);
+	env->is_flex_row = self_flex_row ||
+		(parent_flex_row && m.display != CSS_DISPLAY_BLOCK &&
+			m.display != CSS_DISPLAY_FLEX && m.display != CSS_DISPLAY_GRID);
+
+	env->is_inline = (m.display == CSS_DISPLAY_INLINE ||
+		m.display == CSS_DISPLAY_INLINE_BLOCK ||
+		m.display == CSS_DISPLAY_INLINE_FLEX ||
+		m.display == CSS_DISPLAY_INLINE_GRID ||
+		parent_flex_row);
+
+	if (parent_flex_row && m.flex_grow == 0 && m.width_px <= 0) {
+		char *pstyle = NULL;
+		CSSLayoutMetrics pm;
+		/* Check if parent is flex-row with space-between */
+		CSSResolveLayoutMetrics(li->css, li->selectors, pstyle, avail, &pm);
+		if (m.justify_content == CSS_JUSTIFY_END) {
+			env->ff = FLOW_RIGHT_JUSTIFY;
+		}
+	}
+}
+
 void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	char *cfloat = HTMLGetCSSProp(li, p, "float");
 	char *dclass = (p != NULL) ? MLFindAttribute(p, "class") : NULL;
@@ -490,13 +490,40 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 	}
 
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
-	bool self_flex_row = HTMLIsFlexRow(li, p);
-	bool parent_flex_row = (env->penv != NULL && env->penv->is_flex_row);
-	env->is_flex_row = self_flex_row ||
-		(parent_flex_row && !HTMLIsBlockDisplay(li, p));
-	env->is_inline = HTMLIsInlineDisplay(li, p) || parent_flex_row;
 
-	/* Google homepage top-right bar & centered logo/search/buttons */
+	CSSLayoutMetrics m;
+	char *style_attr = (p != NULL) ? MLFindAttribute(p, "style") : NULL;
+	unsigned int avail = HTMLGetMaxWidth(li, env->penv);
+	CSSResolveLayoutMetrics(li->css, li->selectors, style_attr, avail, &m);
+
+	if (m.width_px > 0)
+		env->css_width = m.width_px;
+	else if (m.width_pct > 0 && avail > 0)
+		env->css_width = (int)((avail * (unsigned int)m.width_pct) / 100);
+
+	bool is_block_disp = (m.display == CSS_DISPLAY_BLOCK ||
+		m.display == CSS_DISPLAY_FLEX ||
+		m.display == CSS_DISPLAY_GRID);
+
+	bool self_flex_row =
+		((m.display == CSS_DISPLAY_FLEX || m.display == CSS_DISPLAY_INLINE_FLEX) &&
+			(m.flex_direction == CSS_FLEX_ROW || m.flex_direction == CSS_FLEX_ROW_REVERSE)) ||
+		((m.display == CSS_DISPLAY_GRID || m.display == CSS_DISPLAY_INLINE_GRID) &&
+			m.grid_cols > 1);
+
+	bool parent_flex_row = (env->penv != NULL && env->penv->is_flex_row);
+	env->is_flex_row = self_flex_row || (parent_flex_row && !is_block_disp);
+	env->is_inline = (m.display == CSS_DISPLAY_INLINE ||
+		m.display == CSS_DISPLAY_INLINE_BLOCK ||
+		m.display == CSS_DISPLAY_INLINE_FLEX ||
+		m.display == CSS_DISPLAY_INLINE_GRID ||
+		parent_flex_row);
+
+	if (m.justify_content == CSS_JUSTIFY_END)
+		env->ff = FLOW_RIGHT_JUSTIFY;
+	else if (m.justify_content == CSS_JUSTIFY_CENTER)
+		env->ff = FLOW_CENTER_JUSTIFY;
+
 	if (dclass != NULL && strstr(dclass, "LLD4me") != NULL) {
 		HTMLAddBlankLine(li, env);
 		env->ff = FLOW_CENTER_JUSTIFY;
@@ -543,8 +570,7 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		(dclass && (strstr(dclass, "tright") != NULL ||
 			strstr(dclass, "mw-halign-right") != NULL ||
 			strstr(dclass, "floatright") != NULL ||
-			strstr(dclass, "vector-user-links") != NULL ||
-			strstr(dclass, "vector-header-end") != NULL)))) {
+			strstr(dclass, "vector-user-links") != NULL)))) {
 		float_dir = 2;
 	} else if (!is_google_gb && ((cfloat && strcasecmp(cfloat, "left") == 0) ||
 		(dclass && (strstr(dclass, "tleft") != NULL ||
@@ -568,10 +594,10 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 			fwidth = 240;
 		else if (dclass && strstr(dclass, "vector-column-start") != NULL)
 			fwidth = 190;
-		else if (dclass && strstr(dclass, "vector-header-end") != NULL)
-			fwidth = (maxw > 320) ? (maxw - 260) : maxw / 2;
 		else if (dclass && strstr(dclass, "vector-user-links") != NULL)
 			fwidth = 240;
+		else if (m.width_px > 0)
+			fwidth = (unsigned int)m.width_px;
 		else
 			fwidth = (maxw > 300) ? 260 : maxw / 2;
 
@@ -584,15 +610,12 @@ void HTMLDivBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		dfs->pad = 4;
 		HTMLSetB(dfs->flow_box, (float_dir == 2) ? BOX_FLOAT_RIGHT : BOX_FLOAT_LEFT);
 		env->closure = dfs;
-		if (dclass && strstr(dclass, "vector-header-end") != NULL)
-			env->ff = FLOW_CENTER_JUSTIFY;
-		else
-			env->ff = (float_dir == 2) ? FLOW_RIGHT_JUSTIFY : FLOW_LEFT_JUSTIFY;
+		env->ff = (float_dir == 2) ? FLOW_RIGHT_JUSTIFY : FLOW_LEFT_JUSTIFY;
 	} else if (is_main_col) {
-		unsigned int avail = HTMLGetMaxWidth(li, env->penv);
-		if (avail > 24) avail -= 16;
-		unsigned int col_w = (avail > 960) ? 960 : avail;
-		if (col_w < 260 && avail >= 260) col_w = avail;
+		unsigned int avail_col = HTMLGetMaxWidth(li, env->penv);
+		if (avail_col > 24) avail_col -= 16;
+		unsigned int col_w = (avail_col > 960) ? 960 : avail_col;
+		if (col_w < 260 && avail_col >= 260) col_w = avail_col;
 
 		HTMLDivFloatState *dfs = (HTMLDivFloatState *)MPCGet(li->mp, sizeof(HTMLDivFloatState));
 		dfs->flow_box = HTMLCreateFlowBox(li, env, col_w);
@@ -655,8 +678,22 @@ void HTMLSpanBegin(HTMLInfo li, HTMLEnv env, MLElement p) {
 		env->strike = true;
 
 	env->ff = HTMLResolveAlignment(li, env, p, env->ff);
-	env->is_flex_row = HTMLIsFlexRow(li, p);
-	if (HTMLIsBlockDisplay(li, p) && !(env->penv != NULL && env->penv->is_flex_row)) {
+	CSSLayoutMetrics m;
+	char *style_attr = (p != NULL) ? MLFindAttribute(p, "style") : NULL;
+	unsigned int avail = HTMLGetMaxWidth(li, env->penv);
+	CSSResolveLayoutMetrics(li->css, li->selectors, style_attr, avail, &m);
+
+	bool is_block_disp = (m.display == CSS_DISPLAY_BLOCK ||
+		m.display == CSS_DISPLAY_FLEX ||
+		m.display == CSS_DISPLAY_GRID);
+
+	env->is_flex_row =
+		((m.display == CSS_DISPLAY_FLEX || m.display == CSS_DISPLAY_INLINE_FLEX) &&
+			(m.flex_direction == CSS_FLEX_ROW || m.flex_direction == CSS_FLEX_ROW_REVERSE)) ||
+		((m.display == CSS_DISPLAY_GRID || m.display == CSS_DISPLAY_INLINE_GRID) &&
+			m.grid_cols > 1);
+
+	if (is_block_disp && !(env->penv != NULL && env->penv->is_flex_row)) {
 		env->is_inline = false;
 		HTMLAddLineBreak(li, env);
 	} else {
