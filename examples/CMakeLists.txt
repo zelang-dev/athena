@@ -2,6 +2,7 @@
 set(TARGET_LIST
 	athena_ui
 	skeleton
+	xrender_demo
 )
 
 foreach (TARGET ${TARGET_LIST})

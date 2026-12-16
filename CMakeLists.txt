@@ -99,6 +99,7 @@ else()
 		${CMAKE_CURRENT_SOURCE_DIR}/src/Mowitz/*.c)
 	set(athena_files
 		${CMAKE_CURRENT_SOURCE_DIR}/src/athena.c
+		${CMAKE_CURRENT_SOURCE_DIR}/src/xrCanvas.c
 		${CMAKE_CURRENT_SOURCE_DIR}/src/libsmallregex.c)
 	file(GLOB Xaw95_files
 		${CMAKE_CURRENT_SOURCE_DIR}/src/Xaw95/*.c)
@@ -126,9 +127,9 @@ else()
 
 	if(BUILD_NATIVE_XAW)
 		find_library(X11_Xaw_LIB Xaw)
-		set(ATHENA Xaw ${XRENDER})
+		set(ATHENA ${XRENDER} Xaw)
 	else()
-		set(ATHENA Xaw95 ${XRENDER})
+		set(ATHENA ${XRENDER} Xaw95)
 	endif(BUILD_NATIVE_XAW)
 
 	target_include_directories(Xaw95
