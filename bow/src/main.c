@@ -1,4 +1,3 @@
-#include <athena.h>
 #include "bow/BowP.h"
 
 static void sigigh_handler(int sig) {}

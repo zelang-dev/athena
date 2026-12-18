@@ -1,5 +1,3 @@
-#include <athena.h>
-
 #include "BowP.h"
 #include "../bow_archer.xpm"
 

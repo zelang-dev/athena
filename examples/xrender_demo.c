@@ -1,7 +1,6 @@
 
-#include "xrCanvas.h"
+#include <athena.h>
 #include <X11/StringDefs.h>
-#include <Xaw95/Box.h>
 
 /* Sample Dark Theme fallback resources (overridable via ~/.Xresources) */
 static String fallback_resources[] = {
@@ -54,72 +53,34 @@ int main(int argc, char **argv) {
 	XtAppContext app;
 	Widget toplevel = XtVaAppInitialize(&app, "XRenderDemo", NULL, 0, &argc, argv, fallback_resources, NULL);
 
-	Widget box = XtVaCreateManagedWidget("box", boxWidgetClass, toplevel, NULL);
+	Widget box = ats_boxwindow_set(toplevel, 0);
 
 	/* 1. Drop-in XawCommand replacement (inherits theme resources) */
-	Widget push_btn = XtVaCreateManagedWidget(
-		"pushBtn", xrCanvasWidgetClass, box,
-		XtNwidth, 180,
-		XtNheight, 36,
-		XtNlabel, "Push Button",
-		NULL
-	);
-	XtAddCallback(push_btn, XtNcallback, OnButtonActivate, (XtPointer)"PushButton");
+	Widget push_btn = ats_xr_window("toggleBtn", box, 180, 36);
+	ats_xr_config(push_btn, "Push Button", 0, 0, NULL, NULL,
+		OnButtonActivate, (XtPointer)"PushButton");
 
 	/* 2. Drop-in XawToggle replacement with per-widget accent color override */
-	Widget toggle_btn = XtVaCreateManagedWidget(
-		"toggleBtn", xrCanvasWidgetClass, box,
-		XtNwidth, 180,
-		XtNheight, 36,
-		XtNlabel, "Toggle Option",
-		XtNtoggleMode, True,
-		XtNstate, True,
-		XtVaTypedArg, XtNaccentColor, XtRString, "#2ea043", 8,
-		NULL
-	);
-	XtAddCallback(toggle_btn, XtNcallback, OnButtonActivate, (XtPointer)"ToggleButton");
+	Widget toggle_btn = ats_xr_window("toggleBtn", box, 180, 36);
+	ats_xr_color(toggle_btn, "#2ea043", 8, 0, 0, 0, 0, 0);
+	ats_xr_config(toggle_btn, "Toggle Option", True, True, NULL, NULL,
+		OnButtonActivate, (XtPointer)"ToggleButton");
 
 	/* 3. Drop-in XawToggle Radio-Group Exclusion (3 mutually exclusive options) */
-	Widget radio_a = XtVaCreateManagedWidget(
-		"radioA", xrCanvasWidgetClass, box,
-		XtNwidth, 118,
-		XtNheight, 36,
-		XtNlabel, "Mode A",
-		XtNstate, True,
-		XtNradioData, (XtPointer)"MODE_A",
-		NULL
-	);
-	XtAddCallback(radio_a, XtNcallback, OnButtonActivate, (XtPointer)"RadioA");
+	Widget radio_a = ats_xr_window("radioA", box, 118, 36);
+	ats_xr_config(radio_a, "Mode A", 0, 0, NULL, "MODE_A",
+		OnButtonActivate, (XtPointer)"RadioA");
 
-	Widget radio_b = XtVaCreateManagedWidget(
-		"radioB", xrCanvasWidgetClass, box,
-		XtNwidth, 118,
-		XtNheight, 36,
-		XtNlabel, "Mode B",
-		XtNradioGroup, radio_a,
-		XtNradioData, (XtPointer)"MODE_B",
-		NULL
-	);
-	XtAddCallback(radio_b, XtNcallback, OnButtonActivate, (XtPointer)"RadioB");
+	Widget radio_b = ats_xr_window("radioB", box, 118, 36);
+	ats_xr_config(radio_b, "Mode B", 0, 0, radio_a, (XtPointer)"MODE_B",
+		OnButtonActivate, (XtPointer)"RadioB");
 
-	Widget radio_c = XtVaCreateManagedWidget(
-		"radioC", xrCanvasWidgetClass, box,
-		XtNwidth, 118,
-		XtNheight, 36,
-		XtNlabel, "Mode C",
-		XtNradioGroup, radio_a,
-		XtNradioData, (XtPointer)"MODE_C",
-		NULL
-	);
-	XtAddCallback(radio_c, XtNcallback, OnButtonActivate, (XtPointer)"RadioC");
+	Widget radio_c = ats_xr_window("radioC", box, 118, 36);
+	ats_xr_config(radio_c, "Mode C", 0, 0, radio_a, (XtPointer)"MODE_C",
+		OnButtonActivate, (XtPointer)"RadioC");
 
 	/* 4. Custom owner-drawn interactive canvas */
-	Widget canvas = XtVaCreateManagedWidget(
-		"canvas", xrCanvasWidgetClass, box,
-		XtNwidth, 370,
-		XtNheight, 70,
-		NULL
-	);
+	Widget canvas = ats_xr_window("canvas", box, 370, 70);
 	XtAddCallback(canvas, XtNexposeCallback, OnCustomCanvasExpose, NULL);
 
 	XtRealizeWidget(toplevel);

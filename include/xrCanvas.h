@@ -3,6 +3,7 @@
 
 #include <X11/Intrinsic.h>
 #include <X11/extensions/Xrender.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
 
@@ -52,8 +53,6 @@
 #define XtCPressedColor           "PressedColor"
 #define XtNaccentColor            "accentColor"
 #define XtCAccentColor            "AccentColor"
-#define XtNborderColor            "borderColor"
-#define XtCBorderColor            "BorderColor"
 #define XtNfocusColor             "focusColor"
 #define XtCFocusColor             "FocusColor"
 #define XtNactiveTextColor        "activeTextColor"
@@ -143,16 +142,123 @@ typedef struct {
 	int          op;          /* PictOpOver, PictOpSrc, etc. */
 } XRenderDrawContext;
 
+typedef	enum {
+	Blank,		/* no border */
+	Solid,		/* solid border in foreground color */
+	Raised,		/* raised 3d look */
+	Lowered,	/* pressed 3d look */
+	Ridge,		/* raised ridge */
+	Groove,		/* indented groove */
+	Plateau,	/* raised ridge with flat top */
+	Trough /* indented groove with flat bottom */
+} XtShadowType;
+
+#define XtNxLayout	"xLayout"
+#define XtCXLayout	"XLayout"
+#define XtNyLayout	"yLayout"
+#define XtCYLayout	"YLayout"
+
+#ifndef XtNshadowType
+#	define XtNshadowType "shadowType"
+#endif
+#ifndef XtNshadowWidth
+#	define XtNshadowWidth "shadowWidth"
+#endif
+#ifndef XtNdropTypes
+#	define XtNdropTypes "dropTypes"
+#endif
+#ifndef XtNdragCallback
+#	define XtNdragCallback "dragCallback"
+#endif
+#ifndef XtNdropCallback
+#	define XtNdropCallback "dropCallback"
+#endif
+#ifndef XtNdndType
+#	define XtNdndType "dndType"
+#endif
+#ifndef XtNxdndType
+#	define XtNxdndType "xdndType"
+#endif
+#ifndef XtNdropData
+#	define XtNdropData "dropData"
+#endif
+
+enum {
+	DndDrop = 1,
+	XdndDrop = 2,
+	MotifDrop = 3
+};
+
+typedef struct {
+	int x;
+	int y;
+} DropPosition;
+
+typedef enum {
+	MW_ANI_NONE = 0,
+	MW_ANI_LINE,
+	MW_ANI_RECTANGLE,
+	MW_ANI_ARC,
+	MW_ANI_STRING,
+	MW_ANI_PIXMAP
+} MwAniType;
+
+typedef struct _MwAniScript {
+	int time;
+	int x, y;
+	int width, height;
+	int visible;
+	struct _MwAniScript *next;
+} MwAniScript;
+
+typedef struct _MwAniObject {
+	MwAniType type;
+	char *name;
+	MwAniScript *script;
+	int plugin;
+	char *string;
+	struct _MwAniObject *next;
+} MwAniObject;
+
+enum {
+	MW_VADJ_TOP = 0,
+	MW_VADJ_CENTER,
+	MW_VADJ_BOTTOM
+};
+
+enum {
+	MW_HADJ_LEFT = 0,
+	MW_HADJ_CENTER,
+	MW_HADJ_RIGHT
+};
+
+typedef struct {
+	char *family;
+	int size;
+	int bold;
+	int italic;
+	int underline;
+	int strikethrough;
+	char *fg;
+	char *bg;
+	int border;
+	int vadj;
+	int hadj;
+	int iso;
+} MwFmt;
+
 /* Public Widget, State, Cursor & Radio-Group API (Drop-in compatible with XawToggle/Simple) */
 XRenderDrawContext *XRenderCanvasGetContext(Widget w);
-unsigned int        XRenderCanvasGetStateFlags(Widget w);
-Boolean             XRenderCanvasGetToggleState(Widget w);
-void                XRenderCanvasSetToggleState(Widget w, Boolean state, Boolean notify);
-void                XRenderCanvasChangeRadioGroup(Widget w, Widget radio_group);
-XtPointer           XRenderCanvasGetCurrentRadio(Widget w);
-void                XRenderCanvasSetCurrentRadio(Widget w, XtPointer radio_data);
-void                XRenderCanvasUnsetCurrentRadio(Widget w);
-void                XRenderCanvasSetCursors(Widget w, Cursor active_cursor, Cursor insensitive_cursor);
+unsigned int XRenderCanvasGetStateFlags(Widget w);
+Boolean XRenderCanvasGetToggleState(Widget w);
+void XRenderCanvasSetToggleState(Widget w, Boolean state, Boolean notify);
+void XRenderCanvasChangeRadioGroup(Widget w, Widget radio_group);
+XtPointer XRenderCanvasGetCurrentRadio(Widget w);
+void XRenderCanvasSetCurrentRadio(Widget w, XtPointer radio_data);
+void XRenderCanvasUnsetCurrentRadio(Widget w);
+void XRenderCanvasSetCursors(Widget w, Cursor active_cursor, Cursor insensitive_cursor);
+XRenderDrawContext *XRenderCanvasGetContext(Widget w);
+void XRenderCanvasRedraw(Widget w);
 
 void XrSetColorRGBA(XRenderDrawContext *ctx, uint8_t r, uint8_t g, uint8_t b, uint8_t a);
 void XrSetColorPixel(XRenderDrawContext *ctx, Colormap cmap, Pixel pixel, uint8_t alpha);
@@ -166,9 +272,9 @@ void XrFillPolygon(XRenderDrawContext *ctx, XPointDouble *pts, int npts);
 
 /* Pure-XRender Font & Text API (Supports Built-in Atlas & X11 .bdf Files) */
 XRenderFont *XrLoadBDFFont(Display *dpy, const char *bdf_path);
-void         XrFreeFont(XRenderFont *font);
-void         XrSetFont(XRenderDrawContext *ctx, XRenderFont *font);
-void         XrDrawText(XRenderDrawContext *ctx, int x, int y, const char *str, int len);
-int          XrTextWidth(XRenderDrawContext *ctx, const char *str, int len);
+void XrFreeFont(XRenderFont *font);
+void XrSetFont(XRenderDrawContext *ctx, XRenderFont *font);
+void XrDrawText(XRenderDrawContext *ctx, int x, int y, const char *str, int len);
+int XrTextWidth(XRenderDrawContext *ctx, const char *str, int len);
 
 #endif /* _XRenderCanvas_h */

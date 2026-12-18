@@ -1,4 +1,4 @@
-#include <athena.h>
+#include "../../../src/athenaP.h"
 #include "common.h"
 #include "imagep.h"
 #include "image_format.h"

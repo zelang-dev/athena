@@ -1183,3 +1183,9 @@ int XrTextWidth(XRenderDrawContext *ctx, const char *str, int len) {
 	}
 	return total;
 }
+
+void XRenderCanvasRedraw(Widget w) {
+	if (w && XtIsSubclass(w, xrCanvasWidgetClass)) {
+		RequestRedraw(w);
+	}
+}

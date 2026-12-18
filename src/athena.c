@@ -1,7 +1,6 @@
-#include <athena.h>
-#include <TextField.h>
-#include <Gridbox.h>
+#include "athenaP.h"
 #include "libsmallregex.h"
+#include "xrBridge.c"
 
 typedef struct timedaction_s {
 	menuitem_t item;
@@ -59,22 +58,6 @@ static char *fallback_webview[] = {
 
 /*General resources */
 "font: -*-helvetica-medium-r-normal-*-12-*-*-*-*-*-iso8859-*",
-
-/* Class-specific resources */
-"MwCheck.background: white",
-	"MwMenuBar.box_width: 1",
-	"MwMenuButton.highlight_on_enter: True",
-	"MwTooltip.Label.background: LightYellow",
-	"MwTooltip.borderWidth:	1",
-	"MwRichtext.background: white",
-	"MwFrame.shadowWidth: 1",
-	"MwFrame.shadowType: Raised",
-	"MwFrame.allowResize: True",
-
-/* Resources for individual widgets */
-"tooltip.translations:	#override	\\n\
-	<Enter>: webview-highlight(1)	\\n\
-	<Leave>: webview-unhighlight(0)",
 	NULL
 };
 
@@ -446,62 +429,33 @@ void verify_field(Widget self, XtPointer client, XtPointer data) {
 }
 
 FORCEINLINE ats_wnd ats_richtext_set(ats_wnd on, int width, int height) {
-	return XtVaCreateManagedWidget("Richtext",
-		mwRichtextWidgetClass, on,
-		XtNborderWidth, 0,
-		XtNwidth, width,
-		XtNheight, height,
-		XtNbackground, 0xffffff,
-		NULL);
- }
-
- FORCEINLINE ats_wnd ats_ruler_set(ats_wnd on, int width, int height) {
-	return XtVaCreateManagedWidget("Ruler",
-		mwRulerWidgetClass, on,
-		XtNborderWidth, 0,
-		XtNwidth, width,
-		XtNheight, height,
-		NULL);
+	return xr_create_richtext(on, width, height);
 }
 
- FORCEINLINE ats_wnd ats_vslider_set(ats_wnd on, int width, int height) {
-	 return XtVaCreateManagedWidget("VSlider",
-		 mwVSliderWidgetClass, on,
-		 XtNborderWidth, 0,
-		 XtNwidth, width,
-		 XtNheight, height,
-		 NULL);
+FORCEINLINE ats_wnd ats_ruler_set(ats_wnd on, int width, int height) {
+	return xr_create_ruler(on, width, height);
+}
+
+FORCEINLINE ats_wnd ats_vslider_set(ats_wnd on, int width, int height) {
+	 return xr_create_slider(on, width, height, true, NULL, NULL);
  }
 
- FORCEINLINE ats_wnd ats_slider_set(ats_wnd on, int width, int height) {
-	 return XtVaCreateManagedWidget("Slider",
-		 mwSliderWidgetClass, on,
-		 XtNborderWidth, 0,
-		 XtNwidth, width,
-		 XtNheight, height,
-		 NULL);
+FORCEINLINE ats_wnd ats_slider_set(ats_wnd on, int width, int height) {
+	 return xr_create_slider(on, width, height, false, NULL, NULL);
  }
 
- FORCEINLINE ats_wnd ats_spinner_set(ats_wnd on, int min, int max, int step,
-	 int initial_value, _platform_cb handler) {
-	 ats_wnd spinner = XtVaCreateManagedWidget("Spinner",
-		 mwSpinnerWidgetClass, on,
-		 XtNborderWidth, 0,
-		 XtNmin, min,
-		 XtNstep, step,
-		 XtNmax, max,
-		 XtNvalue, initial_value,
-		 NULL);
-	 XtAddCallback(spinner, XtNcallback, handler, NULL);
-	 return spinner;
- }
+FORCEINLINE ats_wnd ats_spinner_set(ats_wnd on, int min, int max, int step,
+	int initial_value, _platform_cb handler, void *data) {
+	return xr_create_spinner(on, min, max, step, initial_value, handler, data);
+}
 
- FORCEINLINE ats_wnd ats_animator_set(ats_wnd on, MwAniObject *cast, const char *gradient) {
-	 return XtVaCreateManagedWidget("Animator",
-		 mwAnimatorWidgetClass, on,
-		 XtNanimatorCast, cast,
-		 XtNgradient, gradient,
-		 NULL);
+FORCEINLINE ats_wnd ats_combo_set(ats_wnd on, char **data, int datasize,
+	_platform_cb handler, void *cb_data) {
+	return xr_create_combo(on, data, datasize, handler, cb_data);
+}
+
+FORCEINLINE ats_wnd ats_animator_set(ats_wnd on, MwAniObject *cast, const char *gradient) {
+	 return xr_create_animator(on, cast, gradient);
  }
 
  FORCEINLINE ats_wnd ats_field_reset(ats_wnd field, size_t bgColor, char *initial, int width, bool is_secret) {
@@ -615,7 +569,7 @@ FORCEINLINE ats_wnd ats_viewport_set(ats_wnd on, int row, bool force_bars, bool 
 
 ats_wnd ats_mainarea_set(ats_t *ui, ats_wnd on, int row) {
 	return XtVaCreateManagedWidget("mainarea",
-		mwRudegridWidgetClass, on,
+		gridboxWidgetClass, on,
 		XtNgridy, row,
 		XtNx, 0,
 		XtNborder, 0,
@@ -664,13 +618,124 @@ void ats_draw_image(ats_wnd on, Drawable d, GC gc, int x, int y,
 	XDestroyImage(ximg);
 }
 
-ats_wnd ats_image_set(ats_wnd on, char *pixmap) {
-	Pixel color;
+static Pixmap ats_load_pixmap(ats_wnd on, const char *path, Pixmap *mask_out) {
+	if (!on || !path || !*path)
+		return None;
 
-	XtVaGetValues(on, XtNbackground, &color, NULL);
-	Pixmap pm = MwLoadPixmap(XtDisplay(on), color, pixmap);
-	return XtVaCreateManagedWidget("Image", mwImageWidgetClass, on,
-		XtNbitmap, pm, XtNborderWidth, 0, NULL);
+	Display *dpy = XtDisplayOfObject(on);
+	Window root = DefaultRootWindow(dpy);
+	Pixmap pm = None;
+	Pixmap mask = None;
+	XpmAttributes attr;
+
+	memset(&attr, 0, sizeof(attr));
+	attr.valuemask = XpmCloseness | XpmReturnPixels;
+	attr.closeness = 40000;
+
+	if (XpmReadFileToPixmap(dpy, root, path, &pm, &mask, &attr) == XpmSuccess && pm != None) {
+		XpmFreeAttributes(&attr);
+		if (mask_out) {
+			*mask_out = mask;
+		} else if (mask != None) {
+			/* Flatten transparent XPM pixels onto parent background when no mask is used */
+			Pixel bg = 0;
+			unsigned int w = attr.width, h = attr.height;
+			Window r_ret;
+			int rx, ry;
+			unsigned int b_ret, d_ret;
+			if (XGetGeometry(dpy, pm, &r_ret, &rx, &ry, &w, &h, &b_ret, &d_ret)) {
+				XtVaGetValues(on, XtNbackground, &bg, NULL);
+				Pixmap flat = XCreatePixmap(dpy, root, w, h, d_ret);
+				GC gc = XCreateGC(dpy, flat, 0, NULL);
+				XSetForeground(dpy, gc, bg);
+				XFillRectangle(dpy, flat, gc, 0, 0, w, h);
+				XSetClipMask(dpy, gc, mask);
+				XSetClipOrigin(dpy, gc, 0, 0);
+				XCopyArea(dpy, pm, flat, gc, 0, 0, w, h, 0, 0);
+				XFreeGC(dpy, gc);
+				XFreePixmap(dpy, pm);
+				XFreePixmap(dpy, mask);
+				return flat;
+			}
+			XFreePixmap(dpy, mask);
+		}
+		return pm;
+	}
+
+	if (mask_out)
+		*mask_out = None;
+	return ats_image_get(on, dpy, path, NULL, 0);
+}
+
+ats_wnd ats_image_set(ats_wnd on, char *pixmap) {
+	Pixmap mask = None;
+	Pixmap pm = ats_load_pixmap(on, pixmap, &mask);
+	if (pm == None)
+		return NULL;
+
+	return xr_create_pixmap_widget(on, "Image", pm, mask);
+}
+
+static Pixmap ats_load_pixmap_from_data(ats_wnd on, char **xpm_data, Pixmap *mask_out) {
+	if (!on || !xpm_data)
+		return None;
+
+	Display *dpy = XtDisplayOfObject(on);
+	Window root = DefaultRootWindow(dpy);
+	Pixmap pm = None;
+	Pixmap mask = None;
+	XpmAttributes attr;
+
+	memset(&attr, 0, sizeof(attr));
+	attr.valuemask = XpmCloseness | XpmReturnPixels;
+	attr.closeness = 40000;
+
+	if (XpmCreatePixmapFromData(dpy, root, xpm_data, &pm, &mask, &attr) != XpmSuccess || pm == None) {
+		if (mask_out)
+			*mask_out = None;
+		return None;
+	}
+
+	XpmFreeAttributes(&attr);
+
+	if (mask_out) {
+		*mask_out = mask;
+		return pm;
+	}
+
+	if (mask != None) {
+		Pixel bg = 0;
+		unsigned int w = 0, h = 0, b_ret = 0, d_ret = 0;
+		Window r_ret = None;
+		int rx = 0, ry = 0;
+
+		if (XGetGeometry(dpy, pm, &r_ret, &rx, &ry, &w, &h, &b_ret, &d_ret)) {
+			XtVaGetValues(on, XtNbackground, &bg, NULL);
+			Pixmap flat = XCreatePixmap(dpy, root, w, h, d_ret);
+			GC gc = XCreateGC(dpy, flat, 0, NULL);
+			XSetForeground(dpy, gc, bg);
+			XFillRectangle(dpy, flat, gc, 0, 0, w, h);
+			XSetClipMask(dpy, gc, mask);
+			XSetClipOrigin(dpy, gc, 0, 0);
+			XCopyArea(dpy, pm, flat, gc, 0, 0, w, h, 0, 0);
+			XFreeGC(dpy, gc);
+			XFreePixmap(dpy, pm);
+			XFreePixmap(dpy, mask);
+			return flat;
+		}
+		XFreePixmap(dpy, mask);
+	}
+
+	return pm;
+}
+
+ats_wnd ats_xpmdata_set(ats_wnd on, char **xpm_data) {
+	Pixmap mask = None;
+	Pixmap pm = ats_load_pixmap_from_data(on, xpm_data, &mask);
+	if (pm == None)
+		return NULL;
+
+	return xr_create_pixmap_widget(on, "XpmImage", pm, mask);
 }
 
 #include "anyimage.c"
@@ -757,10 +822,10 @@ Pixmap ats_image_get(ats_wnd alpha, Display *dpy, const char *filename, unsigned
 }
 
 FORCEINLINE ats_wnd ats_anyimage_set(ats_t *ui, ats_wnd on, char *path) {
-	Pixmap pm = ats_image_get((ui->grid ? ui->grid : ui->topLevel), ui->dpy, path, NULL, 0);
-	if (pm)
-		return XtVaCreateManagedWidget("Anyimage", mwImageWidgetClass, on,
-			XtNbitmap, pm, XtNborderWidth, 0, NULL);
+	ats_wnd alpha = (ui && ui->grid) ? ui->grid : (ui && ui->topLevel ? ui->topLevel : on);
+	Pixmap pm = ats_image_get(alpha, XtDisplayOfObject(on), path, NULL, 0);
+	if (pm != None)
+		return xr_create_pixmap_widget(on, "Anyimage", pm, None);
 
 	return NULL;
 }
@@ -807,20 +872,18 @@ FORCEINLINE ats_wnd ats_buttonfull_set(const char *tag, ats_wnd on, ats_wnd alig
 FORCEINLINE ats_wnd ats_button_set(ats_t *ui, ats_wnd on, ats_wnd alignto, const char *label,
 	_platform_cb action, int is_vert) {
 	Widget button = XtVaCreateManagedWidget("button",
-			commandWidgetClass, on,
-			XtNlabel, label,
-			XtNwidth, 80,
-			XtNheight, 18,
-			XtNborder, 1,
-			XtNfont, main_athena_info->font_button,
-			XtNborderColor, ATHENA_COLOR,
-			XtNborderWidth, 1,
-			XtNleft, XawChainRight,
-			XtNright, XawChainRight,
-			XtNtop, XawChainRight,
-			XtNbottom, XawChainRight,
-			(is_vert == 1 ? XtNfromVert : XtNfromHoriz), alignto,
-			NULL);
+		xrCanvasWidgetClass, on,
+		XtNlabel, label,
+		XtNwidth, 80,
+		XtNheight, 22,
+		XtNcornerRadius, 4,
+		XtNborderColor, ATHENA_COLOR,
+		XtNleft, XawChainRight,
+		XtNright, XawChainRight,
+		XtNtop, XawChainRight,
+		XtNbottom, XawChainRight,
+		(is_vert == 1 ? XtNfromVert : XtNfromHoriz), alignto,
+		NULL);
 
 	XtAddCallback(button, XtNcallback, action, ui);
 	return button;
@@ -1016,30 +1079,42 @@ static void close_clicked(Widget self, XtPointer client, XtPointer data) {
 	ats_cancel(self);
 }
 
-void ats_about_box(char *pixmap, char *message) {
+static void ats_about_dialog(char **xpm_data, char *pixmap, char *message) {
 	Widget topbox, label, command, image;
-	int i = -1, textLines = 0;
+	int textLines = 0;
 	ats_t ui = {0};
 	size_t width = line_count(message, "\n", &textLines);
 
-	ui.use_icon = info_xpm;
-	if (ats_window(&ui, "About", (width * 8), (textLines * 45), -1)) {
+	ui.use_icon = xpm_data ? xpm_data : info_xpm;
+	if (ats_window(&ui, "About", (width * 8) + 80, (textLines * 45), -1)) {
 		topbox = XtVaCreateManagedWidget("topbox",
-			mwRudegridWidgetClass, ui.topLevel,
+			gridboxWidgetClass, ui.topLevel,
 			XtNxLayout, "10 60 4 50% 60 50% 4 60 10",
 			XtNyLayout, "4 50% 60 50% 4 22 10",
 			NULL);
-		image = ats_image_set(topbox, pixmap);
-		XtVaSetValues(image, XtNgridx, 1, XtNgridy, 2, NULL);
+
+		if (xpm_data) {
+			image = ats_xpmdata_set(topbox, xpm_data);
+		} else if (pixmap && strcmp(pixmap, INFO_ICON) != 0) {
+			image = ats_image_set(topbox, pixmap);
+		} else {
+			image = ats_xpmdata_set(topbox, info_xpm);
+		}
+
+		if (image)
+			XtVaSetValues(image, XtNgridx, 1, XtNgridy, 2, NULL);
+
 		label = XtVaCreateManagedWidget("label",
 			labelWidgetClass, topbox,
+			XtNlabel, message ? message : "",
+			XtNfont, main_athena_info->font,
+			XtNborderWidth, 0,
 			XtNgridx, 3,
 			XtNgridy, 1,
 			XtNgridWidth, 7,
 			XtNgridHeight, 3,
 			NULL);
-		MwLabelSet(label, message);
-		XtVaSetValues(label, XtNfont, main_athena_info->font, NULL);
+
 		command = XtVaCreateManagedWidget("command",
 			commandWidgetClass, topbox,
 			XtNgridx, 4,
@@ -1066,15 +1141,35 @@ void ats_about_box(char *pixmap, char *message) {
 	}
 }
 
-int ats_message_box(const char *title, const char *message,	Button *buttons, int numButtons) {
+void ats_about_box(char *pixmap, char *message) {
+	ats_about_dialog(NULL, pixmap, message);
+}
+
+void ats_about_xpm(char **xpm_data, char *message) {
+	ats_about_dialog(xpm_data, NULL, message);
+}
+
+void ats_about_athena(void) {
+	char b[1024];
+	sprintf(b, "%s\n\nhttps://github.com/zelang-dev/athena",
+		_("This program is part of Athena Toolset,\n"
+			"an effort to create a full-featured, graphical\n"
+			"user inteface package for Unix and X."));
+	ats_about_dialog(athena, NULL, b);
+}
+
+static int ats_message_dialog(char **xpm_data, const char *title, const char *message, Button *buttons, int numButtons) {
 	ats_t ui = {0};
 	int i = -1, but_h, but_w, textLines = 0;
 	char layout[256] = "100%";
 	size_t width = line_count(message, "\n", &textLines);
 
-	but_w = numButtons == 1 ? 14 : (numButtons * 22);
+	but_w = numButtons == 1 ? 54 : (numButtons * 22) + 40;
 	but_h = numButtons == 1 ? 18 : (numButtons * 6);
-	if (numButtons > 2) {
+
+	if (xpm_data) {
+		ui.use_icon = xpm_data;
+	} else if (numButtons > 2) {
 		ui.use_icon = security;
 	} else if (numButtons == 2) {
 		ui.use_icon = why_xpm;
@@ -1086,7 +1181,7 @@ int ats_message_box(const char *title, const char *message,	Button *buttons, int
 		(textLines * 42) + but_h, -1)) {
 		ui.app->code = numButtons;
 
-		for (i = 0; i< numButtons; i++)
+		for (i = 0; i < numButtons; i++)
 			strncat(layout, " 70", sizeof(layout) - strlen(layout) - 1);
 
 		strncat(layout, " 0", sizeof(layout) - strlen(layout) - 1);
@@ -1095,7 +1190,10 @@ int ats_message_box(const char *title, const char *message,	Button *buttons, int
 			XtNyLayout, "10 100% 10 20",
 			XtNxLayout, layout,
 			NULL);
+
 		Widget text = NULL, prompt = ats_boxwindow_set(grid, 1);
+		ats_xpmdata_set(prompt, ui.use_icon);
+
 		text = XtVaCreateManagedWidget("label", labelWidgetClass, prompt,
 			XtNlabel, _((String)message),
 			XtNgridWidth, ui.app->code + 1,
@@ -1122,7 +1220,7 @@ int ats_message_box(const char *title, const char *message,	Button *buttons, int
 		ui.app->is_alert = true;
 		ui.wnd = ui.topLevel;
 
-		//ats_center(ui.wnd);
+		ats_center(ui.wnd);
 		ats_active(&ui);
 		i = ui.app->code;
 		ats_destroy(&ui);
@@ -1131,24 +1229,33 @@ int ats_message_box(const char *title, const char *message,	Button *buttons, int
 	return i;
 }
 
+int ats_message_box(const char *title, const char *message, Button *buttons, int numButtons) {
+	return ats_message_dialog(NULL, title, message, buttons, numButtons);
+}
+
+int ats_message_xpm(char **xpm_data, const char *title, const char *message, Button *buttons, int numButtons) {
+	return ats_message_dialog(xpm_data, title, message, buttons, numButtons);
+}
+
 FORCEINLINE void ats_background_set(ats_wnd on, char *to_color) {
-	XColor xcolor;
-	MwAllocNamedColor(XtDisplay(on), to_color, &xcolor);
-	XtVaSetValues(on, XtNbackground, xcolor.pixel, NULL);
+	Pixel px = xr_alloc_color(on, to_color);
+	if (XtIsSubclass(on, xrCanvasWidgetClass)) {
+		XtVaSetValues(on, XtNbackground, px, XtNsurfaceColor, px,
+			XtNhoverColor, px, XtNborderColor, px, NULL);
+	} else {
+		XtVaSetValues(on, XtNbackground, px, NULL);
+	}
 }
 
 FORCEINLINE void ats_foreground_set(ats_wnd on, char *to_color) {
-	XColor xcolor;
-	MwAllocNamedColor(XtDisplay(on), to_color, &xcolor);
-	XtVaSetValues(on, XtNforeground, xcolor.pixel, NULL);
+	XtVaSetValues(on, XtNforeground, xr_alloc_color(on, to_color), NULL);
 }
 
 FORCEINLINE ats_wnd ats_label_set(ats_wnd on, char *label) {
-	return XtVaCreateManagedWidget("label", labelWidgetClass, on,
-		XtNlabel, label, XtNfont, main_athena_info->font, NULL);
+	return XtVaCreateManagedWidget("label", labelWidgetClass, on, label, NULL);
 }
 
-FORCEINLINE ats_wnd ats_labelalign_set(ats_wnd on, char *label, XawEdgeType left, XawEdgeType right) {
+FORCEINLINE ats_wnd ats_labelalign_set(ats_wnd on, char *label, chain_type left, chain_type right) {
 	return XtVaCreateManagedWidget("labelalign", labelWidgetClass, on,
 		XtNlabel, label,
 		XtNleft, left,
@@ -1170,17 +1277,20 @@ FORCEINLINE ats_wnd ats_labelfull_set(char *tag, ats_wnd on, ats_wnd alignto,
 }
 
 FORCEINLINE ats_wnd ats_tabs_set(ats_t *ui, int row) {
-	return XtVaCreateManagedWidget("tabs", mwTabsWidgetClass, ui->grid,
-		XtNbackground, 0xffffff, XtNgridy, row, NULL);
+	return xr_create_tabs(ui->grid, row);
 }
 
 FORCEINLINE ats_wnd ats_tabsbox_set(char *title, ats_wnd on) {
-	return XtVaCreateManagedWidget(title, boxWidgetClass, on, XtNborderWidth, 0, NULL);
+	ats_wnd page = XtVaCreateManagedWidget(title, boxWidgetClass, on, XtNborderWidth, 0, NULL);
+	xr_tabs_register_page(on, title, page);
+	return page;
 }
 
 FORCEINLINE ats_wnd ats_tabsgrid_set(char *title, ats_wnd on, const char *yLayout) {
-	return XtVaCreateManagedWidget(title, mwRudegridWidgetClass, on,
+	ats_wnd page = XtVaCreateManagedWidget(title, gridboxWidgetClass, on,
 		XtNyLayout, yLayout, XtNborder, 0, XtNborderWidth, 0, NULL);
+	xr_tabs_register_page(on, title, page);
+	return page;
 }
 
 FORCEINLINE ats_wnd ats_boxwindow_set(ats_wnd on, int row) {
@@ -1799,26 +1909,20 @@ int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, in
 	menu->menu_id = menu_id;
 	menu->items = items;
 	snprintf(menu->menu_name, sizeof(menu->menu_name), "%smenu", name);
-	Widget menubutton = XtVaCreateManagedWidget("menubutton", mwMBButtonObjectClass,
-		ui->bar_info->hMenubar,
-		XtNlabel, _(name),
-		XtNmenu_name, menu->menu_name,
-		XtNborderWidth, 0, NULL);
-	menu->hMenu = XtVaCreatePopupShell(menu->menu_name, mwMenuWidgetClass,
-		ui->bar_info->hMenubar, NULL, 0);
+	Widget menubutton = xr_create_menubutton(ui->bar_info->hMenubar, _(name), menu->menu_name, &menu->hMenu);
 	if (menubutton && menu->hMenu) {
 		XtInstallAccelerators(ui->bar_info->hMenubar, menu->hMenu);
 		// add menu items
 		for (r = 0; r < numof_items; r++) {
 			if (items[r].item_name == NULL && items[r].action == NULL) {
-				XtVaCreateManagedWidget("-", mwLineMEObjectClass, menu->hMenu, NULL);
+				XtVaCreateManagedWidget("-", smeLineObjectClass, menu->hMenu, NULL);
 			} else {
 				if (items[r].alphaKey != NULL) {
 					char alphaKey[65] = {0};
 					char alpha[65] = {0};
 					snprintf(alphaKey, sizeof(alphaKey), "%s  Ctrl+%s", items[r].item_name, items[r].alphaKey);
 					menubutton = XtVaCreateManagedWidget(items[r].item_name,
-						mwLabelMEObjectClass, menu->hMenu,
+						smeBSBObjectClass, menu->hMenu,
 						XtNlabel, _(alphaKey),
 						XtNborderWidth, 0,
 						XtNfont, (ui->font == NULL ? main_athena_info->font : ui->font),
@@ -1831,7 +1935,7 @@ int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, in
 						sizeof(ui->bar_info->trans) - strlen(ui->bar_info->trans) - 1);
 				} else {
 					menubutton = XtVaCreateManagedWidget(items[r].item_name,
-						mwLabelMEObjectClass, menu->hMenu,
+						smeBSBObjectClass, menu->hMenu,
 						XtNlabel, _(items[r].item_name),
 						XtNborderWidth, 0,
 						XtNfont, (ui->font == NULL ? main_athena_info->font : ui->font),
@@ -1862,14 +1966,7 @@ int ats_menubar_set(ats_t *ui, int numof_menus) {
 			? ats_windowgrid_set(ui, 26, ui->toolheight, 20)
 			: ats_gridthree_set(ui->topLevel, 26, 20);
 		ui->bar_info->menubox = ats_grid_set(ui->grid);
-		ui->bar_info->hMenubar = XtVaCreateManagedWidget("menubox",
-			mwMenuBarWidgetClass, ui->bar_info->menubox,
-			XtNborder, 0,
-			XtNborderWidth, 0,
-			XtNheight, 26,
-			XtNbackground, 0xffffff,
-			XtNgridx, 0,
-			NULL);
+		ui->bar_info->hMenubar = xr_create_menubar(ui->bar_info->menubox);
 		ui->bar_info->num_menus = numof_menus;
 		ui->bar_info->menus = (menu_t *)calloc(1, GetNumMenus(ui->bar_info) * sizeof(menu_t));
 		ui->bar_info->state = 0;
@@ -1959,7 +2056,6 @@ void ats_athena_set(ats_t *ui, char **xpm_icon, const char *title, int width, in
 		XawFocusInstallActions(ui->app_con);
 		ui->use_icon = xpm_icon;
 		ui->screen = DefaultScreen(ui->dpy);
-		MwInitFormat(ui->dpy);
 		main_athena_info = ui;
 		main_athena_info->font = XLoadQueryFont(ui->dpy, "lucidasans-8");
 		main_athena_info->font_button = XLoadQueryFont(ui->dpy, lucida);
@@ -1968,6 +2064,13 @@ void ats_athena_set(ats_t *ui, char **xpm_icon, const char *title, int width, in
 
 FORCEINLINE int ats_window(ats_t *ui, const char *title, int width, int height, int alloc_buffer) {
 	return ats_window_ex(ui, title, width, height, alloc_buffer, NULL, NULL, 0, false, false);
+}
+
+int xtErredHandler(Display *dpy, XErrorEvent *event) {
+	char b[1000];
+	XGetErrorText(dpy, event->error_code, b, 999);
+	fprintf(stderr, "Caught X error: %s\n", b);
+	return 0;
 }
 
 /* xtErrorHandler */
@@ -2003,9 +2106,8 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 		XtToolkitThreadInitialize();
 		XrmInitialize();
 		ui->topLevel = XtVaOpenApplication(&ui->app_con, ui->title, NULL, 0,
-			&argc, argv, (resources ? resources : fallback), mwApplicationShellWidgetClass,
-			XtNwidth, ui->width, XtNheight, ui->height,
-			XtNbeNiceToColormap, True, NULL, 0);
+			&argc, argv, (resources ? resources : fallback), applicationShellWidgetClass,
+			XtNwidth, ui->width, XtNheight, ui->height, NULL, 0);
 
 		// Register hotkey action
 		XtActionsRec actions[] = {{"hotkey", hotkey_action}};
@@ -2026,7 +2128,7 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 		main_athena_info = ui;
 		main_athena_info->wnd = ui->topLevel;
 		if (catch_err) {
-			XSetErrorHandler(MwXErrorHandler);
+			XSetErrorHandler(xtErredHandler);
 			XtAppSetErrorHandler(ui->app_con, (_noreturn_cb)xtErrorHandler);
 			XtAppSetWarningHandler(ui->app_con, xtWarningHandler);
 		}
@@ -2050,7 +2152,6 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 		if (ui != main_athena_info) {
 			ui->topLevel = XtVaAppInitialize(&ui->app_con, (ui->webview_set ? "webview" : ui->title), NULL, 0,
 				&argc, argv, (ui->webview_set ? fallback_webview : (resources ? resources : fallback)),
-				XtNbeNiceToColormap, False,
 				XtNwidth, ui->width,
 				XtNheight, ui->height, NULL, 0);
 			ui->dpy = XtDisplayOfObject(ui->topLevel);
@@ -2097,7 +2198,6 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 	}
 
 	if (!main_athena_info->font) {
-		MwInitFormat(ui->dpy);
 		ui->font = XLoadQueryFont(ui->dpy, "lucidasans-8");
 		ui->font_button = XLoadQueryFont(ui->dpy, lucida);
 		main_athena_info->font = ui->font;
@@ -2108,76 +2208,101 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 }
 
 FORCEINLINE ats_wnd ats_frame_set(ats_wnd on, XtShadowType shadowType, int shadowWidth) {
-	return XtVaCreateManagedWidget("frame", mwFrameWidgetClass, on,
-		XtNshadowWidth, shadowWidth, XtNshadowType, shadowType, NULL);
+	return xr_create_frame(on, shadowType, shadowWidth);
 }
 
-FORCEINLINE ats_wnd ats_combo_set(ats_wnd on, char **data, int datasize, _platform_cb handler) {
-	ats_wnd combo = XtVaCreateManagedWidget("combo", mwComboWidgetClass, on,
-		XtNborderWidth, 0, XtNcomboData, data, XtNcomboNData, datasize, NULL);
+FORCEINLINE void ats_frame_set_radius(ats_wnd frame, double cornerRadius) {
+	xr_frame_set_radius(frame, cornerRadius);
+}
 
-	XtAddCallback(combo, XtNlistCallback, handler, NULL);
-	return combo;
+FORCEINLINE void ats_frame_style_set(ats_wnd frame, XtShadowType shadowType, int shadowWidth) {
+	xr_frame_set_style(frame, shadowType, shadowWidth);
+}
+
+FORCEINLINE void ats_frame_shadow_set(ats_wnd frame, XtShadowType shadowType) {
+	xr_frame_set_shadow(frame, shadowType);
+}
+
+FORCEINLINE void ats_frame_width_set(ats_wnd frame, int shadowWidth) {
+	xr_frame_set_width(frame, shadowWidth);
 }
 
 FORCEINLINE void ats_combofield_set(ats_wnd on, char *text) {
-	MwComboTextChange(on, text);
+	xr_combo_set_text(on, text);
 }
 
 FORCEINLINE ats_wnd ats_checkradio_set(ats_wnd on, char *label, bool is_radio) {
-	ats_wnd cr;
+	static Widget last_radio_group = NULL;
+	static Widget last_radio_parent = NULL;
+
 	if (is_radio) {
-		cr = XtVaCreateManagedWidget("Radio",
-			mwCheckWidgetClass, on,
+		if (last_radio_parent != on) {
+			last_radio_parent = on;
+			last_radio_group = NULL;
+		}
+		Widget cr = XtVaCreateManagedWidget("Radio",
+			xrCanvasWidgetClass, on,
 			XtNlabel, label,
-			XtNborderWidth, 0,
-			XtNcheckStyle, MwRadioWin,
-			XtNradioGroup, on,
-			XtNradioStart, on,
+			XtNwidth, 110,
+			XtNheight, 24,
+			XtNradioGroup, last_radio_group,
 			NULL);
-	} else {
-		cr = XtVaCreateManagedWidget("Checkbox",
-			mwCheckWidgetClass, on,
-			XtNlabel, label,
-			XtNcheckStyle, MwCheckWin,
-			XtNborderWidth, 0,
-			NULL);
+		if (!last_radio_group)
+			last_radio_group = cr;
+		return cr;
 	}
 
-	return cr;
+	return XtVaCreateManagedWidget("Checkbox",
+		xrCanvasWidgetClass, on,
+		XtNlabel, label,
+		XtNwidth, 110,
+		XtNheight, 24,
+		XtNtoggleMode, True,
+		NULL);
 }
 
 void ats_dragdrop_set(ats_t *ui, const char *mime, int slot, _platform_cb dropfunc, _platform_cb dragfunc) {
-	if (slot > MAX_DRAGDROPS || !mime)
+	if (!ui || !ui->topLevel || slot < 0 || slot >= MAX_DRAGDROPS || !mime)
 		return;
 
 	ui->dragdrop[slot] = XInternAtom(XtDisplay(ui->topLevel), mime, False);
-	XtVaSetValues(ui->topLevel, XtNdropTypes, ui->dragdrop, NULL);
-	if (!ui->dragdrop_set) {
-		ui->dragdrop_set = true;
-		XtAddCallback(ui->topLevel, XtNdragCallback, dragfunc, NULL);
-		XtAddCallback(ui->topLevel, XtNdropCallback, dropfunc, NULL);
-	}
+	ui->dragdrop_set = true;
+	xr_dragdrop_set(ui->topLevel, mime, slot, dropfunc, dragfunc);
 }
 
 FORCEINLINE void ats_dragdrop_update(ats_t *ui, const char *mime, int slot) {
-	if (slot > MAX_DRAGDROPS || !ui->dragdrop_set || !mime)
+	if (!ui || !ui->topLevel || slot < 0 || slot >= MAX_DRAGDROPS || !ui->dragdrop_set || !mime)
 		return;
 
 	ui->dragdrop[slot] = XInternAtom(XtDisplay(ui->topLevel), mime, False);
-	XtVaSetValues(ui->topLevel, XtNdropTypes, ui->dragdrop, NULL);
+	xr_dragdrop_update(ui->topLevel, mime, slot);
+}
+
+FORCEINLINE void ats_drag_source_set(ats_wnd w, const char **mimes, int num_mimes,
+	_platform_drag_data_cb data_cb, void *client_data, const xr_drag_preview_t *preview) {
+	xr_drag_source_set(w, mimes, num_mimes, data_cb, client_data, preview);
+}
+
+FORCEINLINE void ats_drag_source_clear(ats_wnd w) {
+	xr_drag_source_clear(w);
+}
+
+FORCEINLINE bool ats_drag_begin(ats_wnd w, const char **mimes, int num_mimes,
+	const void *payload, unsigned long payload_len,	const xr_drag_preview_t *preview, Time event_time) {
+	return xr_drag_begin(w, mimes, num_mimes, payload, payload_len, preview, event_time);
 }
 
 FORCEINLINE ats_wnd ats_tooltip_set(ats_t *ui, ats_wnd on, char *tip) {
 	if (!ui->tooltip)
-		ui->tooltip = XtVaCreatePopupShell("tooltip", mwTooltipWidgetClass, ui->topLevel, NULL);
+		ui->tooltip = xr_tooltip_create(ui->topLevel);
 
-	MwTooltipAdd(ui->tooltip, on, _(tip));
+	xr_tooltip_add(ui->tooltip, on, _(tip));
 	return ui->tooltip;
 }
 
 ats_wnd ats_toolbar_set(ats_t *ui, ats_wnd on, _platform_cb button, char *imagefile, char *tip, bool showtip) {
 	Pixel color;
+	Pixmap pm;
 
 	XtVaGetValues(on, XtNbackground, &color, NULL);
 	ats_wnd w = XtVaCreateManagedWidget("toolbar", commandWidgetClass, on,
@@ -2186,7 +2311,7 @@ ats_wnd ats_toolbar_set(ats_t *ui, ats_wnd on, _platform_cb button, char *imagef
 	if (!imagefile)
 		XtVaSetValues(w, XtNlabel, tip, NULL);
 	else
-		XtVaSetValues(w, XtNbitmap, MwLoadPixmap(XtDisplay(on), color, imagefile), NULL);
+		XtVaSetValues(w, XtNbitmap, ats_load_pixmap(on, imagefile, NULL), NULL);
 
 	if (ui->app->app_data && ((ui->bar_info && ui->bar_info->override))
 		|| (!ui->web->priv.context && ui->web->showtoolbar && ui->web->priv.webview))
@@ -2208,12 +2333,12 @@ FORCEINLINE ats_wnd ats_navigation_set(ats_wnd on, int row) {
 FORCEINLINE ats_wnd ats_gridtwo_set(ats_wnd on, int leftwidth) {
 	snprintf(main_athena_info->layout, sizeof(main_athena_info->layout),
 		"%d %s", leftwidth, "100%");
-	return XtVaCreateManagedWidget("Gridtwo", mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Gridtwo", gridboxWidgetClass, on,
 		XtNxLayout, main_athena_info->layout, XtNborder, 0, XtNborderWidth, 0, NULL);
 }
 
 FORCEINLINE ats_wnd ats_gridlayout_set(ats_wnd on, int x, int y, const char *xLayout, const char *yLayout) {
-	return XtVaCreateManagedWidget("Gridlayout", mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Gridlayout", gridboxWidgetClass, on,
 		XtNgridx, x,
 		XtNgridy, y,
 		(xLayout == NULL ? XtNborder : XtNxLayout), (xLayout == NULL ? 0 : xLayout),
@@ -2223,8 +2348,8 @@ FORCEINLINE ats_wnd ats_gridlayout_set(ats_wnd on, int x, int y, const char *xLa
 }
 
 FORCEINLINE ats_wnd ats_gridbar_set(ats_wnd on, int width, int height, const char *xLayout) {
-	return  XtVaCreateManagedWidget("Gridbar",
-		mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Gridbar",
+		gridboxWidgetClass, on,
 		XtNheight, height,
 		XtNwidth, width,
 		XtNresizable, True,
@@ -2234,35 +2359,35 @@ FORCEINLINE ats_wnd ats_gridbar_set(ats_wnd on, int width, int height, const cha
 }
 
 FORCEINLINE ats_wnd ats_grid_set(ats_wnd on) {
-	return XtVaCreateManagedWidget("Grid", mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Grid", gridboxWidgetClass, on,
 		XtNxLayout, "100%", XtNborder, 0, XtNborderWidth, 0, NULL);
 }
 
 FORCEINLINE ats_wnd ats_gridfull_set(ats_wnd on, int bottomheight) {
 	snprintf(main_athena_info->layout, sizeof(main_athena_info->layout),
 		"%s %d", "100%", bottomheight);
-	return XtVaCreateManagedWidget("Gridfull", mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Gridfull", gridboxWidgetClass, on,
 		XtNyLayout, main_athena_info->layout, XtNborder, 0, XtNborderWidth, 0, NULL);
 }
 
 FORCEINLINE ats_wnd ats_gridthree_set(ats_wnd on, int topheight, int bottomheight) {
 	snprintf(main_athena_info->layout, sizeof(main_athena_info->layout),
 		"%d %s %d", topheight, "100%", bottomheight);
-	return XtVaCreateManagedWidget("Gridthree", mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Gridthree", gridboxWidgetClass, on,
 		XtNyLayout, main_athena_info->layout, XtNborder, 0, XtNborderWidth, 0, NULL);
 }
 
 FORCEINLINE ats_wnd ats_gridfour_set(ats_wnd on, int leftwidth, int rightwidth) {
 	snprintf(main_athena_info->layout, sizeof(main_athena_info->layout),
 		"%d %s %s %d", leftwidth, "50%", "50%", rightwidth);
-	return XtVaCreateManagedWidget("Gridfour", mwRudegridWidgetClass, on,
+	return XtVaCreateManagedWidget("Gridfour", gridboxWidgetClass, on,
 		XtNxLayout, main_athena_info->layout, XtNborder, 0, XtNborderWidth, 0, NULL);
 }
 
 FORCEINLINE ats_wnd ats_windowgrid_set(ats_t *ui, int menuheight, int topheight, int bottomheight) {
 	snprintf(ui->layout, sizeof(ui->layout),
 		"%d %d %s %d", menuheight, topheight, "100%", bottomheight);
-	return XtVaCreateManagedWidget("Windowgrid", mwRudegridWidgetClass, ui->topLevel,
+	return XtVaCreateManagedWidget("Windowgrid", gridboxWidgetClass, ui->topLevel,
 		XtNyLayout, ui->layout, XtNborder, 0, XtNborderWidth, 0, NULL);
 }
 
@@ -2270,21 +2395,67 @@ FORCEINLINE ats_wnd ats_tabwindow_set(ats_wnd on, char *tabmessage, _platform_cb
 	ats_wnd w = XtVaCreateManagedWidget("tabbing",
 		labelWidgetClass, on, XtNlabel, tabmessage, NULL);
 
-	ats_wnd tabbing = XtVaCreateManagedWidget("tabbing",
-		mwTabbingWidgetClass, on, XtNgridy, 1, NULL);
-
-	XtAddCallback(tabbing, XtNselectCallback, tabfunc, (XtPointer)w);
-	return tabbing;
+	return xr_create_tabstrip(on, tabfunc, (XtPointer)w);
 }
 
 FORCEINLINE void ats_tabinsert(ats_wnd tab, char *title, int slot) {
-	MwTabbingInsert(tab, title, slot);
+	xr_tabstrip_insert(tab, title, slot);
 }
 
 FORCEINLINE ats_wnd ats_canvas_set(ats_wnd on, int width, int height, XtEventHandler action, void *data) {
-	ats_wnd canvas = XtVaCreateManagedWidget("canvas", mwCanvasWidgetClass, on, XtNwidth, width, XtNheight, height, NULL);
-	XtAddEventHandler(canvas, StructureNotifyMask, False, action, data);
+	ats_wnd canvas = XtVaCreateManagedWidget("canvas", xrCanvasWidgetClass, on,
+		XtNwidth, width, XtNheight, height, XtNdoubleBuffer, False, NULL);
+	if (action)
+		XtAddEventHandler(canvas, StructureNotifyMask, False, action, data);
 	return canvas;
+}
+
+FORCEINLINE void ats_xr_color(ats_wnd xr, char *accent, int len_accent,
+	int cornerradius, int borderwidth, unsigned long bordercolor,
+	unsigned long hovercolor, unsigned long surfacecolor) {
+	if (accent && len_accent)
+		XtVaSetValues(xr, XtVaTypedArg, XtNaccentColor, XtRString, accent, len_accent, NULL);
+
+	if (cornerradius)
+		XtVaSetValues(xr, XtNcornerRadius, cornerradius, NULL);
+
+	if (surfacecolor)
+		XtVaSetValues(xr, XtNsurfaceColor, surfacecolor, NULL);
+
+	if (hovercolor)
+		XtVaSetValues(xr, XtNhoverColor, hovercolor, NULL);
+
+	if (bordercolor)
+		XtVaSetValues(xr, XtNborderColor, bordercolor, NULL);
+
+	if (borderwidth)
+		XtVaSetValues(xr, XtNborderWidth, borderwidth, NULL);
+}
+
+FORCEINLINE void ats_xr_config(ats_wnd xr, char *label, bool state, bool togglemode,
+	Widget radiogroup, void *radiodata, XtCallbackProc xr_handler, XtPointer data) {
+	if (label)
+		XtVaSetValues(xr, XtNlabel, label, NULL);
+
+	if (radiogroup)
+		XtVaSetValues(xr, XtNradioGroup, radiogroup, NULL);
+
+	if (radiodata)
+		XtVaSetValues(xr, XtNradioData, radiodata, NULL);
+
+	if (togglemode)
+		XtVaSetValues(xr, XtNtoggleMode, togglemode, NULL);
+
+	if (state)
+		XtVaSetValues(xr, XtNstate, state, NULL);
+
+	if (xr_handler)
+		XtAddCallback(xr, XtNcallback, xr_handler, data);
+}
+
+FORCEINLINE ats_wnd ats_xr_window(const char *tag, ats_wnd on, int width, int height) {
+	return XtVaCreateManagedWidget(tag, xrCanvasWidgetClass, on,
+		XtNwidth, width, XtNheight, height, XtNborderWidth, 0, NULL);
 }
 
 FORCEINLINE void ats_keybutton_set(ats_wnd on, XtEventHandler action, void *data) {

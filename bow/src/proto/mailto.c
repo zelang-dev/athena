@@ -19,8 +19,7 @@
  */
 
 #include <stdio.h>
-
-#include <athena.h>
+#include "../../../src/athenaP.h"
 #include <pwd.h>
 #include <unistd.h>
 #include <sys/param.h>

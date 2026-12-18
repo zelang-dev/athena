@@ -40,6 +40,29 @@
 #	define _GNU_SOURCE
 #endif
 
+#ifdef USE_DEBUG
+#	undef ATHENA_DATA
+#	undef DEFAULT_PIXPATH
+#	undef DEFAULT_DATAPATH
+#	define ATHENA_DATA "./share"
+#	define DEFAULT_PIXPATH "./share/pixmaps"
+#	define DEFAULT_DATAPATH ATHENA_DATA
+#else
+#	ifndef ATHENA_DATA
+#		define ATHENA_DATA "/usr/local/share/athena"
+#	endif
+#	ifndef DEFAULT_PIXPATH
+#		define DEFAULT_PIXPATH "/usr/local/share/athena/pixmaps"
+#	endif
+#	ifndef DEFAULT_DATAPATH
+#		define DEFAULT_DATAPATH ATHENA_DATA
+#	endif
+#endif
+
+#ifndef MAX_PATH_LEN
+#	define MAX_PATH_LEN   		2048
+#endif
+
 #define CLIPBOARD "CLIPBOARD"
 #define lucida "lucidasans-8"
 #define lucida_bold "lucidasans-bold-8"
@@ -244,100 +267,13 @@
 
 #define __ATS_SEPERATOR__ 	0, 0, 0, 0, 0
 
-#include <X11/XKBlib.h>
-#include <X11/keysym.h>
-#include <X11/Xutil.h>
-#include <X11/X.h>
-#include <X11/Xresource.h>
-#include <X11/Xos.h>
-#include <X11/Intrinsic.h>
-#include <X11/Core.h>
-#include <X11/Object.h>
-#include <X11/Shell.h>
-#include <X11/IntrinsicP.h>
-#include <X11/StringDefs.h>
-#include <X11/Xatom.h>
-#include <X11/Xmu/Xmu.h>
-#include <X11/Xmu/Converters.h>
-#include <X11/xpm.h>
-#include <Mowitz.h>
-
-#ifdef NATIVE_XAW
-#	include <X11/Xaw/XawInit.h>
-#	include <X11/Xaw/Box.h>
-#	include <X11/Xaw/Paned.h>
-#	include <X11/Xaw/Panner.h>
-#	include <X11/Xaw/Dialog.h>
-#	include <X11/Xaw/Command.h>
-#	include <X11/Xaw/Form.h>
-#	include <X11/Xaw/AsciiText.h>
-
-#	include <X11/Xaw/MenuButton.h>
-#	include <X11/Xaw/Label.h>
-#	include <X11/Xaw/Viewport.h>
-#	include <X11/Xaw/Porthole.h>
-#	include <X11/Xaw/List.h>
-#	include <X11/Xaw/Scrollbar.h>
-#	include <X11/Xaw/SimpleMenu.h>
-#	include <X11/Xaw/StripChart.h>
-#	include <X11/Xaw/SmeBSB.h>
-#	include <X11/Xaw/SmeLine.h>
-#	include <X11/Xaw/Repeater.h>
-#	include <X11/Xaw/Traversal.h>
-#	include <X11/Xaw/Tree.h>
-#	include <X11/Xaw/Toggle.h>
-#	include <X11/Xaw/Cardinals.h>
-#else
-#	include <Xaw95/XawInit.h>
-#	include <Xaw95/Box.h>
-#	include <Xaw95/Paned.h>
-#	include <Xaw95/Panner.h>
-#	include <Xaw95/Dialog.h>
-#	include <Xaw95/Command.h>
-#	include <Xaw95/Form.h>
-#	include <Xaw95/AsciiText.h>
-
-#	include <Xaw95/MenuButton.h>
-#	include <Xaw95/Label.h>
-#	include <Xaw95/Viewport.h>
-#	include <Xaw95/Porthole.h>
-#	include <Xaw95/List.h>
-#	include <Xaw95/Scrollbar.h>
-#	include <Xaw95/StripChart.h>
-#	include <Xaw95/SimpleMenu.h>
-#	include <Xaw95/SmeBSB.h>
-#	include <Xaw95/SmeLine.h>
-#	include <Xaw95/Repeater.h>
-#	include <Xaw95/Traversal.h>
-#	include <Xaw95/Tree.h>
-#	include <Xaw95/Toggle.h>
-#	include <Xaw95/Cardinals.h>
-#endif
-
-#include <TextField.h>
-#include <FileSelect.h>
-#include <Gridbox.h>
-
-#include <stdio.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <stdarg.h>
-#include <string.h>
-#include <unistd.h>
+#include <stdint.h>
 #include <stdbool.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/time.h>
-#include <ctype.h>
-
-#include <libgen.h>
-#include <errno.h>
-#include <math.h>
-#include <fcntl.h>
-#include <sys/socket.h>
-#include <netdb.h>
-#include <arpa/inet.h>
-#include <pthread.h>
+#include <stddef.h>
+#include <X11/Intrinsic.h>
+#include <xrCanvas.h>
+#include <X11/StringDefs.h>
+#include <X11/Xmu/Converters.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
@@ -346,6 +282,23 @@
 #include <libavutil/hwcontext.h>
 #include <libavutil/time.h>
 #include <alsa/asoundlib.h>
+#include <TextField.h>
+#include <FileSelect.h>
+#include <Gridbox.h>
+
+/* Form Edge constants, same as `XawEdgeType`distance */
+typedef enum {
+	ChainTop,		/* Keep this edge a constant distance from
+				   the top of the form */
+	ChainBottom,		/* Keep this edge a constant distance from
+				   the bottom of the form */
+	ChainLeft,		/* Keep this edge a constant distance from
+				   the left of the form */
+	ChainRight,		/* Keep this edge a constant distance from
+				   the right of the form */
+	ChainRubber			/* Keep this edge a proportional distance
+				   from the edges of the form*/
+} chain_type;
 
 typedef enum {
 	field_text = 4900,
@@ -708,14 +661,19 @@ C_API ats_wnd ats_richtext_set(ats_wnd on, int width, int height);
 C_API ats_wnd ats_ruler_set(ats_wnd on, int width, int height);
 C_API ats_wnd ats_slider_set(ats_wnd on, int width, int height);
 C_API ats_wnd ats_vslider_set(ats_wnd on, int width, int height);
-C_API ats_wnd ats_spinner_set(ats_wnd on, int min, int max, int step,
-	int initial_value, _platform_cb handler);
 C_API ats_wnd ats_animator_set(ats_wnd on, MwAniObject *cast, const char *gradient);
+C_API ats_wnd ats_spinner_set(ats_wnd on, int min, int max, int step,
+	int initial_value, _platform_cb handler, void *data);
+C_API ats_wnd ats_combo_set(ats_wnd on, char **data, int datasize,
+	_platform_cb handler, void *cb_data);
 
 /* Pops up a modal window box having, `title`, `message`, struct `Button`, holding `numButtons` of labels.
  * Return ~index~ `> 0` number of `button` pressed, or `-1` if `setup error`. */
 C_API int ats_message_box(const char *title, const char *message, Button *buttons, int numButtons);
+C_API int ats_message_xpm(char **xpm_data, const char *title, const char *message, Button *buttons, int numButtons);
 C_API void ats_about_box(char *pixmap, char *message);
+C_API void ats_about_xpm(char **xpm_data, char *message);
+C_API void ats_about_athena(void);
 C_API void ats_center(ats_wnd on);
 
 /* Set up window xpm `icon`, will execute `on_close` on `WM_DELETE_WINDOW` event.
@@ -724,8 +682,7 @@ C_API void ats_center(ats_wnd on);
  * returns `WMProtocol` id.  */
 C_API Atom ats_display_wm(Display *dpy, Window on, char **icon, ats_t *ui, void (*on_close)(void));
 
-/* Set hover tool `tip` help text to `on` window handle.
- * - returns `mwTooltipWidgetClass` window handle containted in `ui`. */
+/* Set hover tool `tip` help text to `on` window handle. */
 C_API ats_wnd ats_tooltip_set(ats_t *ui, ats_wnd on, char *tip);
 
 /* Create `button` command, show `image`, with tool `tip` help string, for window `on` handle.
@@ -741,18 +698,13 @@ C_API ats_wnd ats_toolbar_set(ats_t *ui, ats_wnd on, _platform_cb button,
  * returns `positioned`, `boxWidgetClass` handle, managed by `on`. */
 C_API ats_wnd ats_navigation_set(ats_wnd on, int row);
 
-/* Setup window `on` into single `x` column taking up `100%`.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
- */
+/* Setup window `on` into single `x` column taking up `100%`. */
 C_API ats_wnd ats_grid_set(ats_wnd on);
 
 /* Setup window `on` into `2` columns constrainted.
  *
  * - First `0` ~column~ constrainted to `leftwidth` size.
  * - Second `1` ~column~ taking up `100%` of remainder.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
  */
 C_API ats_wnd ats_gridtwo_set(ats_wnd on, int leftwidth);
 
@@ -761,8 +713,6 @@ C_API ats_wnd ats_gridtwo_set(ats_wnd on, int leftwidth);
  * - First `0` ~row~ constrainted to `topheight` size.
  * - Second `1` ~row~ taking up `100%` of remainder.
  * - Third `2` ~row~ constrainted to `bottomheight` size.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
  */
 C_API ats_wnd ats_gridthree_set(ats_wnd on, int topheight, int bottomheight);
 
@@ -772,8 +722,6 @@ C_API ats_wnd ats_gridthree_set(ats_wnd on, int topheight, int bottomheight);
  * - Second `1` ~column~ taking up `50%` of remainder.
  * - Third `2` ~column~ taking up `50%` of remainder.
  * - Fourth `3` ~column~ constrainted to `rightwidth` size.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
  */
 C_API ats_wnd ats_gridfour_set(ats_wnd on, int leftwidth, int rightwidth);
 
@@ -781,22 +729,16 @@ C_API ats_wnd ats_gridfour_set(ats_wnd on, int leftwidth, int rightwidth);
  *
  * - First `0` ~column~ taking up `100%` of remainder.
  * - Third `1` ~column~ constrainted to `bottomheight` size.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
  */
 C_API ats_wnd ats_gridfull_set(ats_wnd on, int bottomheight);
 
 /* Setup window `on` into a single `row` constrainted to dimensions,
  * and custom `xLayout` string.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
  */
 C_API ats_wnd ats_gridbar_set(ats_wnd on, int width, int height, const char *xLayout);
 
 /* Setup window `on` positioned to `x` ~column~, and `y` ~row~.
  * Then further constrainted to custom `xLayout` and `yLayout` string.
- *
- * returns `grid`, `mwRudegridWidgetClass` handle, managed by `on`.
  */
 C_API ats_wnd ats_gridlayout_set(ats_wnd on, int x, int y, const char *xLayout, const char *yLayout);
 
@@ -824,12 +766,16 @@ C_API ats_wnd ats_viewportfull_set(const char *tag, ats_wnd on, ats_wnd alignto,
 C_API ats_wnd ats_mainarea_set(ats_t *ui, ats_wnd on, int row);
 
 C_API ats_wnd ats_frame_set(ats_wnd on, XtShadowType shadowType, int shadowWidth);
+C_API void ats_frame_style_set(ats_wnd frame, XtShadowType shadowType, int shadowWidth);
+C_API void ats_frame_shadow_set(ats_wnd frame, XtShadowType shadowType);
+C_API void ats_frame_width_set(ats_wnd frame, int shadowWidth);
+C_API void ats_frame_set_radius(ats_wnd frame, double cornerRadius);
+
 C_API ats_wnd ats_label_set(ats_wnd on, char *label);
-C_API ats_wnd ats_labelalign_set(ats_wnd on, char *label, XawEdgeType left, XawEdgeType right);
+C_API ats_wnd ats_labelalign_set(ats_wnd on, char *label, chain_type left, chain_type right);
 C_API ats_wnd ats_labelfull_set(char *tag, ats_wnd on, ats_wnd alignto,
 	char *label, int x, int y, bool is_vert);
 C_API ats_wnd ats_checkradio_set(ats_wnd on, char *label, bool is_radio);
-C_API ats_wnd ats_combo_set(ats_wnd on, char **data, int datasize, _platform_cb handler);
 C_API void ats_combofield_set(ats_wnd on, char *text);
 
 C_API ats_wnd ats_tabwindow_set(ats_wnd on, char *tabmessage, _platform_cb tabfunc);
@@ -838,6 +784,7 @@ C_API void ats_tabinsert(ats_wnd tab, char *title, int slot);
 C_API void ats_draw_image(ats_wnd on, Drawable d, GC gc, int x, int y,
 	unsigned char *_image, int width, int height);
 C_API ats_wnd ats_image_set(ats_wnd on, char *pixmap);
+C_API ats_wnd ats_xpmdata_set(ats_wnd on, char **xpm_data);
 C_API Pixmap ats_image_get(ats_wnd alpha, Display *dpy, const char *filename,
 	unsigned char *memoryimage, int imagelen);
 C_API ats_wnd ats_anyimage_set(ats_t *ui, ats_wnd on, char *path);
@@ -900,8 +847,35 @@ C_API int ats_menubar_set(ats_t *ui, int numof_menus);
 C_API int ats_font_set(ats_t *ui, const char *font);
 C_API int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, int menu_id, char *name);
 
-C_API void ats_dragdrop_set(ats_t *ui, const char *mime, int slot, _platform_cb dropfunc, _platform_cb dragfunc);
+/* Drop-target & Drag-source API */
+/* Callback invoked on drop to supply payload bytes;
+return dynamically allocated or static buffer */
+typedef const char *(*_platform_drag_data_cb)(ats_wnd w, void *client_data,
+	const char *mime, unsigned long *out_len);
+
+typedef struct {
+	const char *label;
+	Pixmap icon;
+	Pixmap icon_mask;
+	int icon_width;
+	int icon_height;
+} xr_drag_preview_t;
+
+C_API void ats_dragdrop_get(ats_wnd w, int *dnd_type, Atom *xdnd_type,
+	char **data, unsigned long *size);
+C_API void ats_drag_source_set(ats_wnd w, const char **mimes, int num_mimes,
+	_platform_drag_data_cb data_cb, void *client_data,
+	const xr_drag_preview_t *preview);
+C_API void ats_drag_source_update_preview(ats_wnd w, const xr_drag_preview_t *preview);
+C_API bool ats_drag_begin(ats_wnd w, const char **mimes, int num_mimes,
+	const void *payload, unsigned long payload_len,
+	const xr_drag_preview_t *preview, Time event_time);
+C_API void ats_drag_source_clear(ats_wnd w);
+C_API void ats_dragdrop_set(ats_t *ui, const char *mime, int slot,
+	_platform_cb dropfunc, _platform_cb dragfunc);
 C_API void ats_dragdrop_update(ats_t *ui, const char *mime, int slot);
+
+
 C_API void ats_icon_set(ats_t *ui, const char *filepath);
 C_API ats_wnd ats_windowgrid_set(ats_t *ui, int menuheight, int topheight, int bottomheight);
 C_API ats_wnd ats_tabs_set(ats_t *ui, int row);
@@ -1001,6 +975,71 @@ C_API void qjs_exit(void);
 
 C_API bow_t bow_alloc(void);
 C_API void bow_free(bow_t web);
+
+/* Opaque XRender font handle (keeps XRender/GlyphSet private to src/) */
+typedef struct _ats_xrfont *ats_xrfont;
+
+/* Bridge wrappers for custom drawing & BDF fonts */
+C_API ats_wnd ats_xrcanvas_set(ats_wnd on, int width, int height, _platform_cb expose_cb, void *data);
+C_API ats_xrfont ats_xrfont_load(ats_wnd on, const char *bdf_path);
+C_API void ats_xrfont_set(ats_wnd canvas, ats_xrfont font);
+C_API void ats_xrfont_free(ats_xrfont font);
+
+/* Immediate-mode vector/text helpers callable inside an expose callback */
+C_API void ats_xr_clear(ats_wnd canvas, int x, int y, int w, int h);
+C_API void ats_xr_rect(ats_wnd canvas, int x, int y, int w, int h, uint32_t rgba, bool fill);
+C_API void ats_xr_roundrect(ats_wnd canvas, double x, double y,
+	double w, double h, double radius, uint32_t rgba, bool fill);
+C_API void ats_xr_text(ats_wnd canvas, int x, int y, const char *text, uint32_t rgba);
+C_API void ats_xr_gradient_fill(ats_wnd canvas, int x, int y,
+	int w, int h, const char *grad_spec);
+
+C_API ats_wnd ats_xr_window(const char *tag, ats_wnd on, int width, int height);
+C_API void ats_xr_config(ats_wnd xr, char *label, bool state, bool togglemode,
+	Widget radiogroup, void *radiodata, XtCallbackProc xr_handler, XtPointer data);
+C_API void ats_xr_color(ats_wnd xr, char *accent, int len_accent,
+	int cornerradius, int borderwidth, unsigned long bordercolor,
+	unsigned long hovercolor, unsigned long surfacecolor);
+
+
+C_API void xr_combo_set_text(ats_wnd combo, const char *text);
+C_API ats_wnd xr_create_ruler(ats_wnd on, int width, int height);
+C_API void xr_frame_set_style(ats_wnd frame, XtShadowType shadow_type, int shadow_width);
+C_API void xr_frame_set_shadow(ats_wnd frame, XtShadowType shadow_type);
+C_API void xr_frame_set_width(ats_wnd frame, int shadow_width);
+C_API void xr_frame_set_radius(ats_wnd frame, double corner_radius);
+C_API Pixel xr_alloc_color(Widget w, const char *name);
+C_API ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
+	_platform_cb handler, void *cb_data);
+C_API ats_wnd xr_create_spinner(ats_wnd on, int min, int max, int step,
+	int initial_value, _platform_cb handler, void *data);
+C_API ats_wnd xr_create_richtext(ats_wnd on, int width, int height);
+
+C_API void xr_dragdrop_set(ats_wnd top, const char *mime, int slot,
+	_platform_cb dropfunc, _platform_cb dragfunc);
+C_API void xr_dragdrop_update(ats_wnd top, const char *mime, int slot);
+C_API void xr_dragdrop_get_data(ats_wnd top, int *dnd_type, Atom *xdnd_type,
+	char **data, unsigned long *size);
+
+C_API ats_wnd xr_tooltip_create(Widget parent);
+C_API void xr_tooltip_add(Widget tooltip_shell, Widget target, const char *tip);
+C_API ats_wnd xr_create_frame(ats_wnd on, XtShadowType shadow_type, int shadow_width);
+C_API void xr_frame_set_shadow(ats_wnd frame, XtShadowType shadow_type);
+C_API ats_wnd xr_create_slider(ats_wnd on, int width, int height, bool vertical,
+	_platform_cb cb, void *data);
+C_API ats_wnd xr_create_animator(ats_wnd on, MwAniObject *cast, const char *gradient);
+C_API ats_wnd xr_create_tabs(Widget parent, int row);
+C_API void xr_tabs_register_page(ats_wnd tabs_container, char *title, Widget page);
+C_API ats_wnd xr_create_tabstrip(ats_wnd on, _platform_cb select_cb, void *data);
+C_API void xr_tabstrip_insert(ats_wnd tabbar, char *title, int slot);
+C_API char *xr_tabstrip_pos_to_text(ats_wnd tabbar, int pos);
+C_API void xr_combo_set_text(ats_wnd combo, const char *text);
+C_API ats_wnd xr_create_menubar(ats_wnd parent);
+C_API ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label,
+	const char *menu_name, Widget *out_shell);
+C_API ats_wnd xr_create_pixmap_widget(ats_wnd on, const char *name, Pixmap pm, Pixmap mask);
+
+#define _(p) p
 
 #define DEFAULT_URL                                                            \
   "data:text/"                                                                 \

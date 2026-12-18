@@ -1,5 +1,5 @@
 #if defined(__linux__)
-#include <athena.h>
+#include "athenaP.h"
 
 struct hist {
 	char *url;

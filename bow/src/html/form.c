@@ -4,7 +4,7 @@
  * libhtml5 - HTML->X renderer
  */
 
-#include <athena.h>
+#include "../../../src/athenaP.h"
 
 #include "html.h"
 #include "WWW.h"

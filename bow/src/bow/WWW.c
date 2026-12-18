@@ -5,7 +5,7 @@
 #include <stdio.h>
 
 #include "common.h"
-#include <athena.h>
+#include "../../../src/athenaP.h"
 
 #include <X11/keysym.h>
 #include "../../../src/Xaw95/TraversalP.h"

@@ -95,21 +95,19 @@ else()
 	find_package(Threads REQUIRED)
 	find_package(ZLIB REQUIRED)
 
-	file(GLOB mowitz_files
-		${CMAKE_CURRENT_SOURCE_DIR}/src/Mowitz/*.c)
 	set(athena_files
 		${CMAKE_CURRENT_SOURCE_DIR}/src/athena.c
 		${CMAKE_CURRENT_SOURCE_DIR}/src/xrCanvas.c
-		${CMAKE_CURRENT_SOURCE_DIR}/src/libsmallregex.c)
-	file(GLOB Xaw95_files
-		${CMAKE_CURRENT_SOURCE_DIR}/src/Xaw95/*.c)
+		${CMAKE_CURRENT_SOURCE_DIR}/src/libsmallregex.c
+		)
 
+	file(GLOB Xaw95_files ${CMAKE_CURRENT_SOURCE_DIR}/src/Xaw95/*.c)
 	if(BUILD_SHARED_LIBS)
 		add_library(Xaw95 SHARED ${Xaw95_files})
-		add_library(${PROJECT_NAME} SHARED ${athena_files} ${mowitz_files})
+		add_library(${PROJECT_NAME} SHARED ${athena_files})
 	else()
 		add_library(Xaw95 STATIC ${Xaw95_files})
-		add_library(${PROJECT_NAME} STATIC ${athena_files} ${mowitz_files})
+		add_library(${PROJECT_NAME} STATIC ${athena_files})
 	endif()
 	target_include_directories(${PROJECT_NAME}
 		PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -118,7 +116,7 @@ else()
 	set(XRENDER)
 	find_package(X11 REQUIRED COMPONENTS Xmu Xt OPTIONAL_COMPONENTS XRender)
 	if(NOT X11_Xrender_FOUND)
-		message(STATUS "XRender not found, installation optional:
+		message(FATAL_ERROR "XRender not found, installation required:
 		`sudo apt install libxrender-dev`
 		`dnf install libXrender-devel`")
 	else()
@@ -165,7 +163,7 @@ else()
 	endif(BUILD_NATIVE_XAW)
 
 	target_compile_definitions(${PROJECT_NAME}
-		PUBLIC MOWITZ_DATA="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena"
+		PUBLIC ATHENA_DATA="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena"
 		PUBLIC DEFAULT_PIXPATH="${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena/pixmaps")
 	target_link_libraries(${PROJECT_NAME}
 		${ATHENA} X11::Xmu X11::Xt Xpm X11::X11 ALSA::ALSA
@@ -266,7 +264,7 @@ else()
 	set(EXPORTER ${PROJECT_NAME} Xaw95)
 endif(BUILD_NATIVE_XAW)
 
-message("-- Linux: Location for `fonts, xpm` and other required files:\t${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena")
+message("-- Linux: Location for `xpm` and other required files:\t${CMAKE_INSTALL_FULL_DATAROOTDIR}/athena")
 install(
 	TARGETS ${EXPORTER}
 	EXPORT "${PROJECT_NAME}Targets"

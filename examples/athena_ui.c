@@ -5,8 +5,6 @@ static XColor xcolor;
 
 static String fallback[] = {
 	"*background: grey",
-	"*MwRichtext.background: white",
-	"*MwTextField.background: white",
 	"*borderWidth: 0",
 	"*Frame.shadowWidth: 1",
 	"*font: -*-helvetica-medium-r-normal-*-12-*-*-*-*-*-iso8859-*",
@@ -59,32 +57,25 @@ static void cb_drag(Widget w, XtPointer client_data, XtPointer call_data) {
 
 static void cb_drop(Widget w, XtPointer client_data, XtPointer call_data) {
 	intptr_t prot = (intptr_t)call_data;
-	int dnd_type;
-	Atom xdnd_type;
-	char *data;
+	int dnd_type = 0;
+	Atom xdnd_type = None;
+	char *data = NULL;
+	(void)client_data;
+
+	xr_dragdrop_get_data(w, &dnd_type, &xdnd_type, &data, NULL);
 
 	switch (prot) {
 		case DndDrop:
 			printf("cb_drop received OffiX drop\n");
-			XtVaGetValues(w,
-				XtNdndType, &dnd_type,
-				XtNdropData, &data,
-				NULL);
-			printf("type = %d, data = '%s'\n", dnd_type, data);
+			printf("type = %d, data = '%s'\n", dnd_type, data ? data : "");
 			break;
 		case XdndDrop:
 			printf("cb_drop received Xdnd drop\n");
-			XtVaGetValues(w,
-				XtNxdndType, &xdnd_type,
-				XtNdropData, &data,
-				NULL);
-#if 1
-			printf("type = '%s', data = '%s'\n",
-				XGetAtomName(XtDisplay(w), xdnd_type), data);
-#else
-			printf("type = %ld, data = '%s'\n",
-				xdnd_type, data);
-#endif
+			if (xdnd_type != None) {
+				char *atom_name = XGetAtomName(XtDisplay(w), xdnd_type);
+				printf("type = '%s', data = '%s'\n", atom_name ? atom_name : "", data ? data : "");
+				if (atom_name) XFree(atom_name);
+			}
 			break;
 		case MotifDrop:
 			printf("cb_drop received Motif drop\n");
@@ -105,7 +96,8 @@ static void cb_spinner(Widget w, XtPointer client_data, XtPointer call_data) {
 }
 
 static void set_color(XColor *xcolor) {
-	MwAllocColor(XtDisplay(color), None, xcolor);
+	XAllocColor(XtDisplay(color), DefaultColormap(XtDisplay(color),
+		DefaultScreen(XtDisplay(color))), xcolor);
 	XtVaSetValues(color, XtNbackground, xcolor->pixel, NULL);
 }
 
@@ -118,17 +110,17 @@ static void cb_quit(__ATS_MENU__) {
 }
 
 static void cb_error(__ATS_MENU__) {
-	MwErrorBox(self->self, "Nothing to see here.");
+	Button ok = {0, "OK", NULL};
+	ats_message_box("Error", "Nothing to see here.", &ok, 1);
 }
 
 static void cb_alert(__ATS_MENU__) {
-	char *buttons[] = {"Abort", "Retry", "Continue", "Fail"};
-	MwAlertBox(self->self, "An unexpected error didn't occur at all.", buttons, 4);
+	Button btns[4] = {{0,"Abort",NULL}, {0,"Retry",NULL}, {0,"Continue",NULL}, {0,"Fail",NULL}};
+	ats_message_box("Alert", "An unexpected error didn't occur at all.", btns, 4);
 }
 
 static void cb_about(__ATS_MENU__) {
-	printf("cb_about(%s)\n", XtName(self->ats->wnd));
-	MwAboutAthena(self->ats->topLevel);
+	ats_about_athena();
 }
 
 static void cb_video(__ATS_MENU__) {
@@ -143,7 +135,7 @@ static void cb_video(__ATS_MENU__) {
 static void select_tab(Widget w, XtPointer client_data, XtPointer call_data) {
 	Widget label = (Widget)client_data;
 	intptr_t pos = (intptr_t)call_data;
-	char *n = MwTabbingPosToText(w, pos);
+	char *n = xr_tabstrip_pos_to_text(w, pos);
 	XtVaSetValues(label, XtNlabel, n, NULL);
 }
 
@@ -158,11 +150,11 @@ static void CommandCB(Widget cmd, XtPointer client, XtPointer data) {
 	Widget *yesFrames = (Widget *)ui->app->app_array;
 	Widget yesBut = yesFrames[1], yesFrame = yesFrames[0], noFrame = yesFrames[2];
 	if (cmd == yesBut) {
-		XtVaSetValues(yesFrame, XtNshadowType, Lowered, 0);
-		XtVaSetValues(noFrame, XtNshadowType, Blank, 0);
+		ats_frame_shadow_set(yesFrame, Lowered);
+		ats_frame_shadow_set(noFrame, Blank);
 	} else {
-		XtVaSetValues(yesFrame, XtNshadowType, Blank, 0);
-		XtVaSetValues(noFrame, XtNshadowType, Lowered, 0);
+		ats_frame_shadow_set(yesFrame, Blank);
+		ats_frame_shadow_set(noFrame, Lowered);
 	}
 }
 
@@ -176,19 +168,17 @@ static void return_cb(Widget self, XtPointer client, XtPointer data) {
 }
 
 int main(int argc, char **argv) {
-	ats_wnd animator, canvas;
-	ats_wnd richtext, ruler, slider, vslider;
-	ats_wnd spinner, table, textfield;
-	ats_wnd yesNoFrames[3], yesBut, yesFrame, noFrame;
+	ats_wnd textfield;
+	ats_wnd yesNoFrames[3], yesFrame, noFrame;
 	int i, error = -1;
 	ats_t ui = {0};
 
 	if (ats_window(&ui, "Athena UI", 650, 470, false)
 		&& ats_menubar_set(&ui, 3)) {
-		ats_dragdrop_set(&ui, "text/plain", 0, cb_drop, cb_drag);
-		ats_dragdrop_update(&ui, "text/uri-list", 1);
+		//ats_dragdrop_set(&ui, "text/plain", 0, cb_drop, cb_drag);
+		//ats_dragdrop_update(&ui, "text/uri-list", 1);
 
-		ats_background_set(ui.wnd, "light blue");
+		//ats_background_set(ui.wnd, "light blue");
 		menuitem_t items[] = {
 			{110, "Open", cb_open, "o", NULL},
 			{__ATS_SEPERATOR__},
@@ -215,6 +205,7 @@ int main(int argc, char **argv) {
 		}
 
 		if (error == -1) {
+/*
 			ats_wnd tabs = ats_tabs_set(&ui, 1);
 			ats_wnd checkbox = ats_tabsbox_set("Check/Radio", tabs);
 			ats_background_set(checkbox, "dark green");
@@ -225,14 +216,12 @@ int main(int argc, char **argv) {
 			ats_checkradio_set(checkbox, "Check!", false);
 
 			ats_wnd combobox = ats_tabsbox_set("Combo", tabs);
-			ats_combo_set(combobox, years, ats_sizeof(years), list_cb);
-			ats_combo_set(combobox, days, ats_sizeof(days), list_cb);
-			ats_combo_set(combobox, months, ats_sizeof(months), list_cb);
-			ats_wnd combo = ats_combo_set(combobox, NULL, 0, list_cb);
+			ats_combo_set(combobox, years, ats_sizeof(years), list_cb, NULL);
+			ats_combo_set(combobox, days, ats_sizeof(days), list_cb, NULL);
+			ats_combo_set(combobox, months, ats_sizeof(months), list_cb, NULL);
+			ats_wnd combo = ats_combo_set(combobox, NULL, 0, list_cb, NULL);
 			ats_combofield_set(combo, "athena");
 
-
-			XLockDisplay(ui.dpy);
 			ats_wnd boxframe = ats_tabsbox_set("Frames", tabs);
 			ats_wnd frame1 = ats_frame_set(boxframe, Blank, 3);
 			ats_label_set(frame1, "Blank");
@@ -268,7 +257,6 @@ int main(int argc, char **argv) {
 			noFrame = ats_frame_set(boxframe, Blank, 1);
 			yesNoFrames[2] = noFrame;
 			ats_button_set(&ui, noFrame, yesFrame, "No", CommandCB, false);
-			XUnlockDisplay(ui.dpy);
 
 			ats_wnd box = ats_tabsbox_set("Images", tabs);
 			ats_wnd image = ats_anyimage_set(&ui, box, "../examples/control-panel-128px.png");
@@ -311,10 +299,10 @@ int main(int argc, char **argv) {
 			ats_vslider_set(box, 100, 30);
 
 			box = ats_tabsbox_set("Spinner", tabs);
-			ats_spinner_set(box, -100, 100, 10, 0, cb_spinner);
-			ats_spinner_set(box, -1000, 0, 20, 0, cb_spinner);
-			ats_spinner_set(box, 0, 1000, 5, 10, cb_spinner);
-
+			ats_spinner_set(box, -100, 100, 10, 0, cb_spinner, NULL);
+			ats_spinner_set(box, -1000, 0, 20, 0, cb_spinner, NULL);
+			ats_spinner_set(box, 0, 1000, 5, 10, cb_spinner, NULL);
+*/
 			error = ats_handler(&ui);
 		}
 

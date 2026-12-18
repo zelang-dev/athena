@@ -58,7 +58,7 @@ SOFTWARE.
 #include <X11/StringDefs.h>
 #include <X11/Xmu/Misc.h>
 
-#include <athena.h>
+#include "../../../src/athenaP.h"
 
 #include "AuthDialogP.h"
 #include "../../../src/Xaw95/TraversalP.h"

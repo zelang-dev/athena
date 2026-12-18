@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <unistd.h>
 
-#include <athena.h>
 #include "BowP.h"
 
 static void Quit(Widget, XtPointer, XtPointer);
@@ -86,7 +85,6 @@ static void CreateWidgets(BowContext wc) {
 	int tool_row = 0;
 
 	wc->toplevel = wc->athena->topLevel;
-	MwHighlightInit(wc->athena->topLevel);
 
 /*
  * Split `Main window` into grid layout, Menu,

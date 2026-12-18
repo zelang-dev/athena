@@ -27,6 +27,12 @@
 
 #include <X11/Intrinsic.h>
 
+#ifdef NATIVE_XAW
+#	include <X11/Xaw/Text.h>
+#else
+#	include <Xaw95/Text.h>
+#endif
+
 #define _TextField_WIDGET_VERSION	1.0
 
 #ifndef XtIsTextField
