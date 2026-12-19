@@ -3,14 +3,6 @@
 static Widget color;
 static XColor xcolor;
 
-static String fallback[] = {
-	"*background: grey",
-	"*borderWidth: 0",
-	"*Frame.shadowWidth: 1",
-	"*font: -*-helvetica-medium-r-normal-*-12-*-*-*-*-*-iso8859-*",
-	NULL
-};
-
 static char *years[] = {
 	"2000", "2001", "2002", "2003", "2004", "2005", "2006",
 	"2007", "2008", "2009", "2010", "2011", "2012", "2013",
@@ -178,7 +170,7 @@ int main(int argc, char **argv) {
 		//ats_dragdrop_set(&ui, "text/plain", 0, cb_drop, cb_drag);
 		//ats_dragdrop_update(&ui, "text/uri-list", 1);
 
-		//ats_background_set(ui.wnd, "light blue");
+		ats_background_set(ui.wnd, "light blue");
 		menuitem_t items[] = {
 			{110, "Open", cb_open, "o", NULL},
 			{__ATS_SEPERATOR__},
@@ -205,7 +197,6 @@ int main(int argc, char **argv) {
 		}
 
 		if (error == -1) {
-/*
 			ats_wnd tabs = ats_tabs_set(&ui, 1);
 			ats_wnd checkbox = ats_tabsbox_set("Check/Radio", tabs);
 			ats_background_set(checkbox, "dark green");
@@ -302,7 +293,7 @@ int main(int argc, char **argv) {
 			ats_spinner_set(box, -100, 100, 10, 0, cb_spinner, NULL);
 			ats_spinner_set(box, -1000, 0, 20, 0, cb_spinner, NULL);
 			ats_spinner_set(box, 0, 1000, 5, 10, cb_spinner, NULL);
-*/
+
 			error = ats_handler(&ui);
 		}
 

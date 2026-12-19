@@ -285,6 +285,7 @@
 #include <TextField.h>
 #include <FileSelect.h>
 #include <Gridbox.h>
+#include <Rudegrid.h>
 
 /* Form Edge constants, same as `XawEdgeType`distance */
 typedef enum {
@@ -410,11 +411,11 @@ typedef struct {
 	int64_t seek_target_pts;
 	int64_t current_pts;
 	XtIntervalId hide_timeout_id;
-	int pip_mode, controls_visible;
+	int pip_mode;
 	float volume; 		// 0.0 to 1.0
 	double progress;	// 0.0 to 1.0
 	double audio_clock;
-	volatile bool seek_requested, quit, has_audio, finished;
+	volatile bool seek_requested, quit, has_audio, finished, controls_visible;
 
 	// html5/javascript <video> integration
 	bool muted;
@@ -1014,6 +1015,7 @@ C_API ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 C_API ats_wnd xr_create_spinner(ats_wnd on, int min, int max, int step,
 	int initial_value, _platform_cb handler, void *data);
 C_API ats_wnd xr_create_richtext(ats_wnd on, int width, int height);
+C_API ats_wnd xr_create_checkradio(ats_wnd on, const char *label, Widget radio_leader, bool is_radio);
 
 C_API void xr_dragdrop_set(ats_wnd top, const char *mime, int slot,
 	_platform_cb dropfunc, _platform_cb dragfunc);

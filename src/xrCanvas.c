@@ -522,7 +522,9 @@ static void AllocateBackingStore(XRenderCanvasWidget cw) {
 	Dimension w = cw->core.width > 0 ? cw->core.width : 1;
 	Dimension h = cw->core.height > 0 ? cw->core.height : 1;
 
+	if (w == 0 || h == 0) return;
 	cw->canvas.back_pixmap = XCreatePixmap(dpy, XtWindow((Widget)cw), w, h, cw->core.depth);
+	if (cw->canvas.back_pixmap == None) return;
 	XRenderPictureAttributes pa;
 	pa.poly_edge = PolyEdgeSmooth;
 	pa.poly_mode = PolyModeImprecise;
@@ -671,7 +673,12 @@ static void PaintDefaultButtonChrome(XRenderCanvasWidget cw) {
 	} else {
 		XrSetColorPixel(ctx, cmap, cw->canvas.border_color, 255);
 	}
-	XrDrawRoundedRect(ctx, pad, pad, w, h, r, 1.5);
+
+	if (active || cw->canvas.hovered || cw->canvas.border_color != cw->canvas.surface_color) {
+	/* draw XrDrawRoundedRect(...) */
+		XrDrawRoundedRect(ctx, pad, pad, w, h, r, 1.5);
+	}
+
 
 	/* 3. Keyboard focus outline ring */
 	if (cw->canvas.focused && cw->canvas.highlight_thickness > 0) {
@@ -740,10 +747,13 @@ static void Redisplay(Widget w, XEvent *event, Region region) {
 	/* Clear canvas with core.background_pixel before painting */
 	XrSetColorPixel(&cw->canvas.draw_ctx, cw->core.colormap,
 		cw->core.background_pixel, cw->canvas.alpha);
-	XrClear(&cw->canvas.draw_ctx, 0, 0, cw->core.width, cw->core.height);
 
-	/* Render built-in button/toggle/radio chrome if configured */
-	if (cw->canvas.label != NULL || cw->canvas.toggle_mode || IsInRadioGroup(cw)) {
+	if (cw->canvas.label == NULL && !cw->canvas.toggle_mode && !IsInRadioGroup(cw))
+		XrClear(&cw->canvas.draw_ctx, 0, 0, cw->core.width, cw->core.height);
+
+	/* Render built-in button/toggle/radio chrome only when no custom expose callback overrides it */
+	if (XtHasCallbacks(w, XtNexposeCallback) != XtCallbackHasSome
+		&& (cw->canvas.label != NULL || cw->canvas.toggle_mode || IsInRadioGroup(cw))) {
 		PaintDefaultButtonChrome(cw);
 	}
 
@@ -823,17 +833,47 @@ static Boolean AcceptFocus(Widget w, Time *time) {
 	return True;
 }
 
+static int IgnoreRenderError(Display *dpy, XErrorEvent *err) {
+	(void)dpy; (void)err;
+	return 0;
+}
+
 static void Destroy(Widget w) {
 	XRenderCanvasWidget cw = (XRenderCanvasWidget)w;
 	Display *dpy = XtDisplay(w);
 
 	RemoveFromRadioGroup(w);
-	if (cw->canvas.label)                  XtFree(cw->canvas.label);
-	if (cw->canvas.draw_ctx.brush)         XRenderFreePicture(dpy, cw->canvas.draw_ctx.brush);
-	if (cw->canvas.back_picture)           XRenderFreePicture(dpy, cw->canvas.back_picture);
-	if (cw->canvas.back_pixmap)            XFreePixmap(dpy, cw->canvas.back_pixmap);
-	if (cw->canvas.win_picture)            XRenderFreePicture(dpy, cw->canvas.win_picture);
-	if (cw->canvas.builtin_font.glyphset)  XRenderFreeGlyphSet(dpy, cw->canvas.builtin_font.glyphset);
+	if (cw->canvas.label) {
+		XtFree(cw->canvas.label);
+		cw->canvas.label = NULL;
+	}
+
+	XSync(dpy, False);
+	int (*old_handler)(Display *, XErrorEvent *) = XSetErrorHandler(IgnoreRenderError);
+
+	if (cw->canvas.draw_ctx.brush) {
+		XRenderFreePicture(dpy, cw->canvas.draw_ctx.brush);
+		cw->canvas.draw_ctx.brush = None;
+	}
+	if (cw->canvas.back_picture) {
+		XRenderFreePicture(dpy, cw->canvas.back_picture);
+		cw->canvas.back_picture = None;
+	}
+	if (cw->canvas.back_pixmap) {
+		XFreePixmap(dpy, cw->canvas.back_pixmap);
+		cw->canvas.back_pixmap = None;
+	}
+	if (cw->canvas.win_picture) {
+		XRenderFreePicture(dpy, cw->canvas.win_picture);
+		cw->canvas.win_picture = None;
+	}
+	if (cw->canvas.builtin_font.glyphset) {
+		XRenderFreeGlyphSet(dpy, cw->canvas.builtin_font.glyphset);
+		cw->canvas.builtin_font.glyphset = 0;
+	}
+
+	XSync(dpy, False);
+	XSetErrorHandler(old_handler);
 }
 
 /* ============================================================================
@@ -1061,7 +1101,7 @@ void XrSetColorRGBA(XRenderDrawContext *ctx, uint8_t r, uint8_t g, uint8_t b, ui
 
 void XrSetColorPixel(XRenderDrawContext *ctx, Colormap cmap, Pixel pixel, uint8_t alpha) {
 	XColor xc;
-	xc.pixel = pixel;
+	xc.pixel = pixel & 0x00FFFFFFUL;
 	XQueryColor(ctx->dpy, cmap, &xc);
 	uint32_t alpha16 = (uint32_t)alpha * 257U;
 	ctx->color.alpha = (uint16_t)alpha16;
@@ -1169,9 +1209,10 @@ void XrFillPolygon(XRenderDrawContext *ctx, XPointDouble *pts, int npts) {
 
 void XrDrawText(XRenderDrawContext *ctx, int x, int y, const char *str, int len) {
 	if (!ctx || !ctx->font || !str || len <= 0) return;
+	XRenderPictFormat *a8 = XRenderFindStandardFormat(ctx->dpy, PictStandardA8);
 	XRenderCompositeString8(
 		ctx->dpy, ctx->op, ctx->brush, ctx->target,
-		NULL, ctx->font->glyphset, 0, 0, x, y, str, len
+		a8, ctx->font->glyphset, 0, 0, x, y, str, len
 	);
 }
 

@@ -476,11 +476,9 @@ static void media_overlay_cb(Widget w, XtPointer client_data, XEvent *event, Boo
 static void media_hide_cb(XtPointer client_data, XtIntervalId *id) {
 	ats_video_info *ctx = (ats_video_info *)client_data;
 	(void)id;
-	pthread_mutex_lock(&ctx->media_mutex);
 	if (ctx->controls_visible && ctx->state == STATE_PLAYING)
-		ctx->controls_visible = 0;
+		ctx->controls_visible = false;
 	ctx->hide_timeout_id = 0;
-	pthread_mutex_unlock(&ctx->media_mutex);
 }
 
 static void media_hide_timer(ats_video_info *ctx) {
@@ -494,18 +492,16 @@ static void media_hide_timer(ats_video_info *ctx) {
 static void media_motion_cb(Widget w, XtPointer client_data, XEvent *event, Boolean *dispatch) {
 	ats_video_info *ctx = (ats_video_info *)client_data;
 	(void)w; (void)dispatch;
-	pthread_mutex_lock(&ctx->media_mutex);
 	if (event->type == MotionNotify) {
 		if (!ctx->controls_visible)
-			ctx->controls_visible = 1;
+			ctx->controls_visible = true;
 		media_hide_timer(ctx);
 	} else if (event->type == LeaveNotify) {
 		if (ctx->controls_visible && ctx->state == STATE_PLAYING)
-			ctx->controls_visible = 0;
+			ctx->controls_visible = false;
 		ctx->hide_timeout_id = 0;
 	}
 	ctx->last_move_time = ats_time();
-	pthread_mutex_unlock(&ctx->media_mutex);
 }
 
 static void pip_active_indicator(ats_video_info *ctx) {
@@ -598,7 +594,6 @@ static void *media_thread(void *arg) {
 						double frame_delay_us = (fr.num > 0 && fr.den > 0) ? (double)fr.den / fr.num * 1e6 : 30000;
 						ctx->current_pts = frame->pts != AV_NOPTS_VALUE ? frame->pts : frame->pkt_dts;
 
-						pthread_mutex_lock(&ctx->media_mutex);
 						if (ctx->pip_mode && ctx->pip_win) {
 							XWindowAttributes pip_attr;
 							XGetWindowAttributes(ctx->display, ctx->pip_win, &pip_attr);
@@ -618,6 +613,7 @@ static void *media_thread(void *arg) {
 							ctx->pip_w = win_w;
 							ctx->pip_h = win_h;
 							if (!ctx->pip_sws_ctx && ctx->pip_w > 0) {
+								pthread_mutex_lock(&ctx->media_mutex);
 								int unaligned_stride = render_w * 4;
 								int aligned_stride = (unaligned_stride + 31) & ~31;
 								size_t total_buffer_bytes = aligned_stride * render_h;
@@ -634,6 +630,7 @@ static void *media_thread(void *arg) {
 									ctx->video_ctx->width, ctx->video_ctx->height,
 									ctx->video_ctx->pix_fmt, render_w, render_h, AV_PIX_FMT_BGRA,
 									SWS_BILINEAR, NULL, NULL, NULL);
+								pthread_mutex_unlock(&ctx->media_mutex);
 							}
 
 							XLockDisplay(ctx->display);
@@ -650,6 +647,7 @@ static void *media_thread(void *arg) {
 							XUnlockDisplay(ctx->display);
 						} else {
 							if (!ctx->sws_ctx && ctx->canvas_w > 0 && ctx->canvas_h > 0) {
+								pthread_mutex_lock(&ctx->media_mutex);
 								ctx->sws_ctx = sws_getContext(
 									ctx->video_ctx->width, ctx->video_ctx->height, ctx->video_ctx->pix_fmt,
 									ctx->canvas_w, ctx->canvas_h, AV_PIX_FMT_BGRA,
@@ -658,18 +656,20 @@ static void *media_thread(void *arg) {
 								ctx->image_buffer = malloc(ctx->canvas_w * ctx->canvas_h * 4);
 								ctx->ximage = XCreateImage(ctx->display, CopyFromParent, 24, ZPixmap, 0,
 									(char *)ctx->image_buffer, ctx->canvas_w, ctx->canvas_h, 32, 0);
+								pthread_mutex_unlock(&ctx->media_mutex);
 							}
 
 							if (ctx->sws_ctx && ctx->ximage && ctx->win) {
+								pthread_mutex_lock(&ctx->media_mutex);
 								uint8_t *dst_data[4] = {ctx->image_buffer, NULL, NULL, NULL};
 								int dst_linesize[4] = {ctx->canvas_w * 4, 0, 0, 0};
 								sws_scale(ctx->sws_ctx, (const uint8_t *const *)frame->data, frame->linesize,
 									0, frame->height, dst_data, dst_linesize);
+								pthread_mutex_unlock(&ctx->media_mutex);
 								ats_render_image(ctx->media_area, ctx->gc, ctx->ximage,
 									ctx->canvas_w, ctx->canvas_h, 0, 0, 0, NULL);
 							}
 						}
-						pthread_mutex_unlock(&ctx->media_mutex);
 
 						if (ctx->controls_visible)
 							media_overlay_controls(ctx, ctx->canvas_w, ctx->canvas_h);
@@ -833,11 +833,10 @@ int ats_webvideo_set(ats_t *ui, ats_wnd on, const char *url, const ats_video_opt
 			ats_keybutton_set(ui->av.media_area, media_overlay_cb, &ui->av);
 			ats_exposure_set(ui->av.media_area, media_overlay_cb, &ui->av);
 			ats_motion_set(ui->av.media_area, media_motion_cb, &ui->av);
-			if (ui->app) {
-				ui->app->app_data = ui->av.media_area;
-				ui->app->name = ui->av.meta ? ui->av.meta->value : basename((char *)url);
-				ui->app->wnd = ui->topLevel;
-			}
+			ui->app->is_alert = False;
+			ui->app->app_data = ui->av.media_area;
+			ui->app->name = ui->av.meta ? ui->av.meta->value : basename((char *)url);
+			ui->app->wnd = ui->topLevel;
 			ui->av.win = XtWindow(ui->av.media_area);
 			ui->av.gc = XCreateGC(ui->av.display, ui->av.win, 0, NULL);
 			ui->av.controls_visible = ui->av.show_controls ? 1 : 0;
