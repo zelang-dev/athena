@@ -680,6 +680,9 @@ static Pixmap ats_load_pixmap(ats_wnd on, const char *path, Pixmap *mask_out) {
 		found = find_file(pp2, fn, path);
 	}
 
+	if (!found)
+		found = find_file("../share/pixmaps:./share/pixmaps", fn, path);
+
 	if (!found) {
 		fprintf(stderr, "Pixmap %s not found in %s\n", path, fn);
 		return None;
@@ -885,8 +888,8 @@ Pixmap ats_image_get(ats_wnd alpha, Display *dpy, const char *filename, unsigned
 }
 
 FORCEINLINE ats_wnd ats_anyimage_set(ats_t *ui, ats_wnd on, char *path) {
-	ats_wnd alpha = (ui && ui->grid) ? ui->grid : (ui && ui->topLevel ? ui->topLevel : on);
-	Pixmap pm = ats_image_get(alpha, XtDisplayOfObject(on), path, NULL, 0);
+	Display *dpy = (ui && ui->dpy) ? ui->dpy : XtDisplayOfObject(on);
+	Pixmap pm = ats_image_get(on, dpy, path, NULL, 0);
 	if (pm != None)
 		return xr_create_pixmap_widget(on, "Anyimage", pm, None);
 
@@ -973,11 +976,10 @@ ats_wnd ats_buttons_set(ats_t *ui, ats_wnd on, ats_wnd alignto, const char *labe
 		XtNlabel, label,
 		XtNwidth, 80,
 		XtNheight, 20,
-		XtNborder, 0,
-		XtNmargin, 1,
+		XtNcornerRadius, 4,
+		XtNborderWidth, 0,
 		XtNfont, main_athena_info->font_button,
 		XtNborderColor, (ui->app->code > 2 ? 0x800000 : 0x8FAEC4),
-		XtNborderWidth, 1,
 		XtNx, ((number - 1) * 80),
 		XtNy, ui->height - 26,
 		XtNgridy, y,

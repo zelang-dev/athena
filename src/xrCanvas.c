@@ -744,12 +744,13 @@ static void Redisplay(Widget w, XEvent *event, Region region) {
 	XRenderCanvasWidget cw = (XRenderCanvasWidget)w;
 	if (!cw->canvas.xrender_supported || !XtIsRealized(w)) return;
 
-	/* Clear canvas with core.background_pixel before painting */
-	XrSetColorPixel(&cw->canvas.draw_ctx, cw->core.colormap,
-		cw->core.background_pixel, cw->canvas.alpha);
-
-	if (cw->canvas.label == NULL && !cw->canvas.toggle_mode && !IsInRadioGroup(cw))
-		XrClear(&cw->canvas.draw_ctx, 0, 0, cw->core.width, cw->core.height);
+	/* Clear canvas with parent's background pixel so rounded corners & margins never show garbage */
+	Pixel clear_px = cw->core.background_pixel;
+	if ((cw->canvas.label != NULL || cw->canvas.toggle_mode || IsInRadioGroup(cw)) && XtParent(w)) {
+		XtVaGetValues(XtParent(w), XtNbackground, &clear_px, NULL);
+	}
+	XrSetColorPixel(&cw->canvas.draw_ctx, cw->core.colormap, clear_px, cw->canvas.alpha);
+	XrClear(&cw->canvas.draw_ctx, 0, 0, cw->core.width, cw->core.height);
 
 	/* Render built-in button/toggle/radio chrome only when no custom expose callback overrides it */
 	if (XtHasCallbacks(w, XtNexposeCallback) != XtCallbackHasSome

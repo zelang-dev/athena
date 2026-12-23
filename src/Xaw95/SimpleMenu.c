@@ -40,7 +40,7 @@ in this Software without prior written authorization from the X Consortium.
 #include <X11/StringDefs.h>
 
 #include <Xaw95/XawInit.h>
-#include "SimpleMenP.h"
+#include "SimpleMenuP.h"
 #include <Xaw95/SmeBSB.h>
 #include <Xaw95/Cardinals.h>
 #include "ThreeDP.h"

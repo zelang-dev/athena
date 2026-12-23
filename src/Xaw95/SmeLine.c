@@ -46,7 +46,7 @@ in this Software without prior written authorization from the X Consortium.
 #include <Xaw95/Cardinals.h>
 #include "ThreeDP.h"
 #include <Xaw95/ThreeD.h>
-#include "SimpleMenP.h"
+#include "SimpleMenuP.h"
 #include <Xaw95/SimpleMenu.h>
 
 #define offset(field) XtOffsetOf(SmeLineRec, sme_line.field)

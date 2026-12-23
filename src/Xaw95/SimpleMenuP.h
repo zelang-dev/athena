@@ -41,6 +41,8 @@ in this Software without prior written authorization from the X Consortium.
 
 #include <Xaw95/SimpleMenu.h>
 #include "SmeP.h"
+#include <X11/CoreP.h>
+#include <X11/IntrinsicP.h>
 #include <X11/ShellP.h>
 
 typedef struct {

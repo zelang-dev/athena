@@ -203,6 +203,43 @@ typedef enum {
 	MW_ANI_PIXMAP
 } MwAniType;
 
+#ifndef MW_ANIMATOR_TYPES
+#define MW_ANIMATOR_TYPES
+
+/* misc stuff originally in animator.h */
+
+#define MW_ANI_OK 0
+#define MW_ANI_ERR 1
+
+#define MW_ANI_NONE 0
+
+#define MW_ANI_STOP 1
+#define MW_ANI_NEXT 2
+#define MW_ANI_PREV 3
+#define MW_ANI_CONTINUE 4
+#define MW_ANI_QUIT 5
+
+#define MW_ANI_LINE 1
+#define MW_ANI_RECTANGLE 2
+#define MW_ANI_ARC 3
+#define MW_ANI_ELLIPSE 4
+#define MW_ANI_PIXMAP 5
+#define MW_ANI_STRING 6
+#define MW_ANI_POINT 7
+#define MW_ANI_FILLRECT 8
+#define MW_ANI_FILLARC 9
+#define MW_ANI_FILLELLIPSE 10
+#define MW_ANI_PLUGIN 11
+
+#define MW_ANI_X 1
+#define MW_ANI_Y 2
+#define MW_ANI_WIDTH 3
+#define MW_ANI_HEIGHT 4
+#define MW_ANI_VISIBLE 5
+#define MW_ANI_FORMAT 7
+#define MW_ANI_TEXT 8
+#endif /* MW_ANIMATOR_TYPES */
+
 typedef struct _MwAniScript {
 	int time;
 	int x, y;

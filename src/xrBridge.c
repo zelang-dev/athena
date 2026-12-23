@@ -1,4 +1,19 @@
 #include "athenaP.h"
+#include <X11/cursorfont.h>
+#include <X11/keysym.h>
+
+#define MAX_GRAD_STOPS 16
+typedef struct {
+	int grad_w;
+	int grad_h;
+	int colours;
+	double angle_deg;
+	int z_mode;
+	int num_stops;
+	XRenderColor stops[MAX_GRAD_STOPS];
+	XFixed offsets[MAX_GRAD_STOPS];
+} xr_gradient_spec;
+static bool xr_parse_gradient(Display *dpy, const char *spec, xr_gradient_spec *out);
 
 struct _ats_xrfont {
 	XRenderFont *xf;
@@ -104,16 +119,6 @@ typedef struct {
 } xr_slider_state;
 
 typedef struct {
-	int min;
-	int max;
-	int step;
-	int value;
-	int pressed_btn;   /* 0 = none, 1 = up, -1 = down */
-	_platform_cb cb;
-	void *cb_data;
-} xr_spinner_state;
-
-typedef struct {
 	MwAniObject *cast;
 	char *gradient;
 	int frame;
@@ -122,6 +127,8 @@ typedef struct {
 	Widget canvas;
 } xr_animator_state;
 
+#define XR_TAB_MIN_W 50
+#define XR_TAB_MAX_W 200
 #define MAX_XR_TABS 32
 
 typedef struct {
@@ -131,8 +138,15 @@ typedef struct {
 	Widget buttons[MAX_XR_TABS];
 	Widget pages[MAX_XR_TABS];
 	char *titles[MAX_XR_TABS];
+	Time last_click_time;
+	int last_click_idx;
+	Boolean rename_open;
+	Widget rename_popup;
+	Widget rename_field;
+	int rename_idx;
 	int count;
 	int active_idx;
+	int scroll_x;
 	_platform_cb select_cb;
 	void *select_data;
 	bool is_tabbing_only; /* true for ats_tabwindow_set (strip without managed pages) */
@@ -152,7 +166,13 @@ static void xr_slider_expose(Widget w, XtPointer client, XtPointer call) {
 	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
 	if (width <= 0 || height <= 0) return;
 
-	ats_xr_clear(w, 0, 0, width, height);
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(w);
+	if (ctx && XtParent(w)) {
+		Pixel pbg = 0;
+		XtVaGetValues(XtParent(w), XtNbackground, &pbg, NULL);
+		XrSetColorPixel(ctx, w->core.colormap, pbg, 255);
+		XrClear(ctx, 0, 0, width, height);
+	}
 
 	if (!st->vertical) {
 		int pad = 8;
@@ -235,10 +255,24 @@ ats_wnd xr_create_slider(ats_wnd on, int width, int height, bool vertical, _plat
 	st->cb = cb;
 	st->cb_data = data;
 
+	int w_px = width > 0 ? width : (vertical ? 30 : 120);
+	int h_px = height > 0 ? height : (vertical ? 120 : 30);
+
+	/* Swap dimensions if caller passed length-first (e.g., ats_vslider_set(on, 100, 30)) */
+	if (vertical && w_px > h_px) {
+		int tmp = w_px;
+		w_px = h_px;
+		h_px = tmp;
+	} else if (!vertical && h_px > w_px) {
+		int tmp = w_px;
+		w_px = h_px;
+		h_px = tmp;
+	}
+
 	Widget w = XtVaCreateManagedWidget(vertical ? "VSlider" : "Slider",
 		xrCanvasWidgetClass, on,
-		XtNwidth, width,
-		XtNheight, height,
+		XtNwidth, w_px,
+		XtNheight, h_px,
 		XtNborderWidth, 0,
 		NULL);
 
@@ -248,81 +282,170 @@ ats_wnd xr_create_slider(ats_wnd on, int width, int height, bool vertical, _plat
 	return w;
 }
 
-/* --- Spinner --- */
+/* --- Spinner (Form + Editable TextField + Step Buttons) --- */
 
-static void xr_spinner_expose(Widget w, XtPointer client, XtPointer call) {
+typedef struct {
+	Widget container;
+	Widget field;
+	Widget btn_box;
+	int min;
+	int max;
+	int step;
+	int value;
+	int pressed_btn;   /* 0 = none, 1 = up, -1 = down */
+	_platform_cb cb;
+	void *cb_data;
+} xr_spinner_state;
+
+static void xr_spinner_sync_field(xr_spinner_state *st) {
+	if (!st || !st->field) return;
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", st->value);
+	XtVaSetValues(st->field, XtNstring, buf, NULL);
+}
+
+static void xr_spinner_commit_text(xr_spinner_state *st, bool notify) {
+	if (!st || !st->field) return;
+	String str = TextFieldGetString(st->field);
+	int parsed = st->value;
+	if (str && *str) {
+		char *endp = NULL;
+		long v = strtol(str, &endp, 10);
+		if (endp != str)
+			parsed = (int)v;
+	}
+	XtFree(str);
+
+	if (parsed < st->min) parsed = st->min;
+	if (parsed > st->max) parsed = st->max;
+
+	bool changed = (parsed != st->value);
+	st->value = parsed;
+	xr_spinner_sync_field(st);
+	if ((changed || notify) && st->cb)
+		st->cb(st->container, st->cb_data, (XtPointer)(intptr_t)st->value);
+}
+
+static void xr_spinner_field_activate(Widget w, XtPointer client, XtPointer call) {
+	xr_spinner_state *st = (xr_spinner_state *)client;
+	(void)w; (void)call;
+	xr_spinner_commit_text(st, true);
+}
+
+static void xr_spinner_step(xr_spinner_state *st, int dir) {
+	if (!st) return;
+	xr_spinner_commit_text(st, false);
+	int next = st->value + dir * st->step;
+	if (next < st->min) next = st->min;
+	if (next > st->max) next = st->max;
+	if (next != st->value) {
+		st->value = next;
+		xr_spinner_sync_field(st);
+		if (st->cb)
+			st->cb(st->container, st->cb_data, (XtPointer)(intptr_t)st->value);
+	}
+	if (st->btn_box)
+		XRenderCanvasRedraw(st->btn_box);
+}
+
+static void xr_spinner_btns_expose(Widget w, XtPointer client, XtPointer call) {
 	xr_spinner_state *st = (xr_spinner_state *)client;
 	(void)call;
 	Dimension width = 0, height = 0;
 	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
 	if (width <= 0 || height <= 0) return;
 
-	int btn_w = 18;
 	int half_h = (int)height / 2;
-	int box_w = (int)width - btn_w;
-
 	ats_xr_clear(w, 0, 0, width, height);
 
-	/* Value box */
-	ats_xr_roundrect(w, 0, 0, box_w, height, 3.0, 0xFFFFFFFF, true);
-	ats_xr_roundrect(w, 0, 0, box_w, height, 3.0, 0x94A3B8FF, false);
-
-	char buf[32];
-	snprintf(buf, sizeof(buf), "%d", st->value);
-	ats_xr_text(w, 6, half_h + 4, buf, 0x0F172AFF);
-
 	/* Up button */
-	ats_xr_rect(w, box_w, 0, btn_w, half_h,
+	ats_xr_rect(w, 0, 0, (int)width, half_h,
 		st->pressed_btn == 1 ? 0xCBD5E1FF : 0xE2E8F0FF, true);
-	ats_xr_rect(w, box_w, 0, btn_w, half_h, 0x94A3B8FF, false);
-	ats_xr_text(w, box_w + 5, half_h - 2, "+", 0x0F172AFF);
+	ats_xr_rect(w, 0, 0, (int)width, half_h, 0x94A3B8FF, false);
+	ats_xr_text(w, 5, half_h - 2, "+", 0x0F172AFF);
 
 	/* Down button */
-	ats_xr_rect(w, box_w, half_h, btn_w, (int)height - half_h,
+	ats_xr_rect(w, 0, half_h, (int)width, (int)height - half_h,
 		st->pressed_btn == -1 ? 0xCBD5E1FF : 0xE2E8F0FF, true);
-	ats_xr_rect(w, box_w, half_h, btn_w, (int)height - half_h, 0x94A3B8FF, false);
-	ats_xr_text(w, box_w + 6, (int)height - 3, "-", 0x0F172AFF);
+	ats_xr_rect(w, 0, half_h, (int)width, (int)height - half_h, 0x94A3B8FF, false);
+	ats_xr_text(w, 6, (int)height - 3, "-", 0x0F172AFF);
 }
 
-static void xr_spinner_step(Widget w, xr_spinner_state *st, int dir) {
-	int next = st->value + dir * st->step;
-	if (next < st->min) next = st->min;
-	if (next > st->max) next = st->max;
-	if (next != st->value) {
-		st->value = next;
-		if (st->cb)
-			st->cb(w, st->cb_data, (XtPointer)(intptr_t)st->value);
-	}
-	XRenderCanvasRedraw(w);
-}
-
-static void xr_spinner_input(Widget w, XtPointer client, XtPointer call) {
+static void xr_spinner_btns_input(Widget w, XtPointer client, XtPointer call) {
 	xr_spinner_state *st = (xr_spinner_state *)client;
 	XRenderCanvasCallbackStruct *cbs = (XRenderCanvasCallbackStruct *)call;
 	XEvent *ev = cbs ? cbs->event : NULL;
-	if (!ev) return;
+	if (!st || !ev) return;
 
-	Dimension width = 0, height = 0;
-	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
-	int btn_x = (int)width - 18;
+	Dimension height = 0;
+	XtVaGetValues(w, XtNheight, &height, NULL);
 	int half_h = (int)height / 2;
 
 	if (ev->type == ButtonPress) {
 		if (ev->xbutton.button == Button4) {
-			xr_spinner_step(w, st, 1);
+			xr_spinner_step(st, 1);
 		} else if (ev->xbutton.button == Button5) {
-			xr_spinner_step(w, st, -1);
-		} else if (ev->xbutton.button == Button1 && ev->xbutton.x >= btn_x) {
+			xr_spinner_step(st, -1);
+		} else if (ev->xbutton.button == Button1) {
 			st->pressed_btn = (ev->xbutton.y < half_h) ? 1 : -1;
-			xr_spinner_step(w, st, st->pressed_btn);
+			xr_spinner_step(st, st->pressed_btn);
 		}
 	} else if (ev->type == ButtonRelease && st->pressed_btn != 0) {
 		st->pressed_btn = 0;
 		XRenderCanvasRedraw(w);
-	} else if (ev->type == KeyPress) {
+	}
+}
+
+static void xr_spinner_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_spinner_state *st = (xr_spinner_state *)client;
+	(void)cont;
+	if (!st || !ev) return;
+
+	if (ev->type == KeyPress) {
 		KeySym ks = XLookupKeysym(&ev->xkey, 0);
-		if (ks == XK_Up) xr_spinner_step(w, st, 1);
-		else if (ks == XK_Down) xr_spinner_step(w, st, -1);
+		if (ks == XK_Up || ks == XK_KP_Up) {
+			xr_spinner_step(st, 1);
+			if (cont) *cont = False;
+			return;
+		} else if (ks == XK_Down || ks == XK_KP_Down) {
+			xr_spinner_step(st, -1);
+			if (cont) *cont = False;
+			return;
+		}
+
+		/* Allow Ctrl shortcuts (copy, paste, cut, select-all) */
+		if (ev->xkey.state & ControlMask)
+			return;
+
+		char buf[16];
+		KeySym sym = NoSymbol;
+		int len = XLookupString(&ev->xkey, buf, (int)sizeof(buf) - 1, &sym, NULL);
+		if (len > 0) {
+			unsigned char ch = (unsigned char)buf[0];
+			/* Ignore control characters (Backspace=0x08, Tab=0x09, Return=0x0D, Esc=0x1B, Del=0x7F) */
+			if (ch >= 0x20 && ch != 0x7F) {
+				bool allow = (ch >= '0' && ch <= '9');
+				if (!allow && ch == '-' && st->min < 0) {
+					XawTextPosition pos = TextFieldGetInsertionPosition(w);
+					String cur = TextFieldGetString(w);
+					if (pos == 0 && (!cur || cur[0] != '-'))
+						allow = true;
+					XtFree(cur);
+				}
+				if (!allow && cont)
+					*cont = False;
+			}
+		}
+	} else if (ev->type == ButtonPress) {
+		if (ev->xbutton.button == Button4) {
+			xr_spinner_step(st, 1);
+			if (cont) *cont = False;
+		} else if (ev->xbutton.button == Button5) {
+			xr_spinner_step(st, -1);
+			if (cont) *cont = False;
+		}
+	} else if (ev->type == FocusOut) {
+		xr_spinner_commit_text(st, false);
 	}
 }
 
@@ -345,17 +468,47 @@ ats_wnd xr_create_spinner(ats_wnd on, int min, int max, int step,
 	st->cb = handler;
 	st->cb_data = data;
 
-	Widget w = XtVaCreateManagedWidget("Spinner",
-		xrCanvasWidgetClass, on,
-		XtNwidth, 90,
+	char buf[32];
+	snprintf(buf, sizeof(buf), "%d", st->value);
+
+	st->container = XtVaCreateManagedWidget("Spinner", formWidgetClass, on,
+		XtNwidth, 92,
 		XtNheight, 24,
-		XtNborderWidth, 0,
+		XtNborderWidth, 1,
+		XtNdefaultDistance, 0,
 		NULL);
 
-	XtAddCallback(w, XtNexposeCallback, xr_spinner_expose, st);
-	XtAddCallback(w, XtNinputCallback, xr_spinner_input, st);
-	XtAddCallback(w, XtNdestroyCallback, xr_free_state_cb, st);
-	return w;
+	st->field = XtVaCreateManagedWidget("spinnerField", textfieldWidgetClass, st->container,
+		XtNwidth, 72,
+		XtNheight, 22,
+		XtNborderWidth, 0,
+		XtNbackground, 0xFFFFFF,
+		XtNeditable, True,
+		XtNallowSelection, True,
+		XtNdisplayCaret, False,
+		XtNstring, buf,
+		XtNleft, XawChainLeft,
+		XtNright, XawChainRight,
+		NULL);
+	TextFieldAutoFocus(st->field);
+	ats_clipboard_bind(st->field);
+
+	st->btn_box = XtVaCreateManagedWidget("spinnerBtns", xrCanvasWidgetClass, st->container,
+		XtNwidth, 18,
+		XtNheight, 22,
+		XtNborderWidth, 0,
+		XtNfromHoriz, st->field,
+		XtNleft, XawChainRight,
+		XtNright, XawChainRight,
+		NULL);
+
+	XtAddCallback(st->field, XtNactivateCallback, xr_spinner_field_activate, st);
+	XtAddEventHandler(st->field, KeyPressMask | ButtonPressMask | FocusChangeMask,
+		False, xr_spinner_key_eh, st);
+	XtAddCallback(st->btn_box, XtNexposeCallback, xr_spinner_btns_expose, st);
+	XtAddCallback(st->btn_box, XtNinputCallback, xr_spinner_btns_input, st);
+	XtAddCallback(st->container, XtNdestroyCallback, xr_free_state_cb, st);
+	return st->container;
 }
 
 /* --- Animator --- */
@@ -382,10 +535,32 @@ static void xr_animator_expose(Widget w, XtPointer client, XtPointer call) {
 	} else {
 		ats_xr_rect(w, 0, 0, width, height, 0x98FB98FF, true);
 	}
+
+	/* Pick high-contrast foreground colors based on gradient luminance */
+	uint32_t fg_text = 0xFFFFFFFF; /* Crisp white text over Blue -> Red */
+	uint32_t fg_shape = 0xFEF08AFF; /* Warm light-yellow outline for high contrast */
+	xr_gradient_spec gs;
+	int i;
+	if (st->gradient && xr_parse_gradient(XtDisplay(w), st->gradient, &gs)) {
+		uint32_t avg_luma = 0;
+		for (i = 0; i < gs.num_stops; i++) {
+			uint32_t r = gs.stops[i].red >> 8;
+			uint32_t g = gs.stops[i].green >> 8;
+			uint32_t b = gs.stops[i].blue >> 8;
+			avg_luma += (r * 3 + g * 6 + b);
+		}
+		avg_luma /= (uint32_t)gs.num_stops;
+		if (avg_luma >= 1280) {
+			fg_text = 0x0F172AFF;
+			fg_shape = 0x1E293BFF;
+		}
+	}
+
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(w);
 	MwAniObject *obj;
 	double t = (double)st->frame / 100.0;
 	for (obj = st->cast; obj != NULL; obj = obj->next) {
-		if (!obj->script) continue;
+		if (!obj->script || !obj->script->visible) continue;
 		int x = obj->script->x;
 		int y = obj->script->y;
 		int ow = obj->script->width;
@@ -399,9 +574,31 @@ static void xr_animator_expose(Widget w, XtPointer client, XtPointer call) {
 		}
 
 		if (obj->type == MW_ANI_RECTANGLE) {
-			ats_xr_rect(w, x, y, ow > 0 ? ow : 20, oh > 0 ? oh : 20, 0x1D4ED8FF, true);
+			int rw = ow > 0 ? ow : 20;
+			int rh = oh > 0 ? oh : 20;
+			/* Subtle dark drop-shadow + crisp 2px outline */
+			ats_xr_rect(w, x + 1, y + 1, rw, rh, 0x00000088, false);
+			if (ctx) {
+				uint8_t r, g, b, a;
+				unpack_rgba(fg_shape, &r, &g, &b, &a);
+				XrSetColorRGBA(ctx, r, g, b, a);
+				XrDrawRect(ctx, x, y, (unsigned int)rw, (unsigned int)rh, 2);
+			}
+		} else if (obj->type == MW_ANI_LINE && ctx) {
+			uint8_t r, g, b, a;
+			unpack_rgba(fg_shape, &r, &g, &b, &a);
+			XrSetColorRGBA(ctx, r, g, b, a);
+			XrDrawLine(ctx, x, y, x + ow, y + oh, 2.0);
+		} else if (obj->type == MW_ANI_ARC && ctx) {
+			uint8_t r, g, b, a;
+			unpack_rgba(fg_shape, &r, &g, &b, &a);
+			XrSetColorRGBA(ctx, r, g, b, a);
+			double rad = (ow > 0 ? ow : 20) * 0.5;
+			XrDrawRoundedRect(ctx, x, y, ow > 0 ? ow : 20, oh > 0 ? oh : 20, rad, 2.0);
 		} else if (obj->type == MW_ANI_STRING && obj->string) {
-			ats_xr_text(w, x, y, obj->string, 0x0F172AFF);
+			/* 1px drop-shadow behind text so labels remain legible across any gradient band */
+			ats_xr_text(w, x + 1, y + 1, obj->string, 0x000000AA);
+			ats_xr_text(w, x, y, obj->string, fg_text);
 		}
 	}
 }
@@ -410,7 +607,20 @@ static void xr_animator_input(Widget w, XtPointer client, XtPointer call) {
 	xr_animator_state *st = (xr_animator_state *)client;
 	XRenderCanvasCallbackStruct *cbs = (XRenderCanvasCallbackStruct *)call;
 	XEvent *ev = cbs ? cbs->event : NULL;
-	if (!ev || ev->type != KeyPress) return;
+	if (!st || !ev) return;
+
+	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
+		Widget shell = w;
+		while (shell && !XtIsShell(shell))
+			shell = XtParent(shell);
+		if (shell)
+			XtSetKeyboardFocus(shell, w);
+		if (XtIsRealized(w))
+			XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
+		return;
+	}
+
+	if (ev->type != KeyPress) return;
 
 	KeySym ks = XLookupKeysym(&ev->xkey, 0);
 	if (ks == XK_c || ks == XK_C) {
@@ -421,12 +631,24 @@ static void xr_animator_input(Widget w, XtPointer client, XtPointer call) {
 		}
 	} else if (ks == XK_s || ks == XK_S) {
 		st->playing = false;
+		if (st->timer) {
+			XtRemoveTimeOut(st->timer);
+			st->timer = 0;
+		}
 	} else if (ks == XK_p || ks == XK_P) {
 		st->playing = false;
+		if (st->timer) {
+			XtRemoveTimeOut(st->timer);
+			st->timer = 0;
+		}
 		st->frame = (st->frame + 99) % 100;
 		XRenderCanvasRedraw(w);
 	} else if (ks == XK_n || ks == XK_N) {
 		st->playing = false;
+		if (st->timer) {
+			XtRemoveTimeOut(st->timer);
+			st->timer = 0;
+		}
 		st->frame = (st->frame + 1) % 100;
 		XRenderCanvasRedraw(w);
 	}
@@ -442,6 +664,7 @@ static void xr_animator_destroy(Widget w, XtPointer client, XtPointer call) {
 		free(st);
 	}
 }
+
 ats_wnd xr_create_animator(ats_wnd on, MwAniObject *cast, const char *gradient) {
 	xr_animator_state *st = calloc(1, sizeof(xr_animator_state));
 	if (!st) return NULL;
@@ -485,6 +708,26 @@ static xr_tabs_state *xr_tabs_get_state(Widget w) {
 	return NULL;
 }
 
+static int xr_tab_calc_width(Widget btn, const char *title) {
+	int len = title ? (int)strlen(title) : 0;
+	int text_w = len * 8;
+
+	if (btn && len > 0) {
+		XRenderDrawContext *ctx = XRenderCanvasGetContext(btn);
+		if (ctx) {
+			if (!ctx->font)
+				ctx->font = &((XRenderCanvasWidget)btn)->canvas.builtin_font;
+			if (ctx->font)
+				text_w = XrTextWidth(ctx, title, len);
+		}
+	}
+
+	int w = text_w + 16;
+	if (w < XR_TAB_MIN_W) w = XR_TAB_MIN_W;
+	if (w > XR_TAB_MAX_W) w = XR_TAB_MAX_W;
+	return w;
+}
+
 static void xr_tabs_relayout_bar(xr_tabs_state *st) {
 	if (!st || !st->tab_bar || st->count <= 0)
 		return;
@@ -517,18 +760,16 @@ static void xr_tabs_relayout_bar(xr_tabs_state *st) {
 	/* 1. Compute natural row wrapping */
 	for (i = 0; i < st->count; i++) {
 		if (!st->buttons[i]) continue;
-		Dimension bw = 0;
-		XtVaGetValues(st->buttons[i], XtNwidth, &bw, NULL);
-		if (bw == 0) bw = 64;
+		int bw = xr_tab_calc_width(st->buttons[i], st->titles[i]);
 
-		if (cur_x > 2 && cur_x + (int)bw + hspace > (int)avail_w) {
+		if (cur_x > 2 && cur_x + bw + hspace > (int)avail_w) {
 			rows++;
 			cur_x = 2;
 		}
 		row_of[i] = rows - 1;
 		x_of[i] = cur_x;
-		w_of[i] = (int)bw;
-		cur_x += (int)bw + hspace;
+		w_of[i] = bw;
+		cur_x += bw + hspace;
 	}
 
 	/* 2. Shuffle active tab's row to the bottom (front) row */
@@ -575,10 +816,45 @@ static void xr_tabs_relayout_bar(xr_tabs_state *st) {
 
 		for (i = 0; i < st->count; i++) {
 			if (!st->pages[i] || page_w == 0 || page_h == 0) continue;
-			if (XtIsSubclass(st->pages[i], compositeWidgetClass)) {
-				XtVaSetValues(st->pages[i], XtNwidth, page_w, XtNheight, page_h, NULL);
-			}
+			XtVaSetValues(st->pages[i], XtNwidth, page_w, XtNheight, page_h, NULL);
 		}
+	}
+}
+
+static void xr_tabs_ensure_visible(xr_tabs_state *st, int idx) {
+	if (!st || idx < 0 || idx >= st->count || !st->buttons[idx] || !st->tab_bar) return;
+	Dimension bar_w = 0;
+	XtVaGetValues(st->tab_bar, XtNwidth, &bar_w, NULL);
+	if (bar_w == 0) return;
+
+	int i, tab_x = 4;
+	for (i = 0; i < idx; i++) {
+		if (!st->buttons[i]) continue;
+		Dimension bw = 0;
+		XtVaGetValues(st->buttons[i], XtNwidth, &bw, NULL);
+		tab_x += (int)bw + 2;
+	}
+	Dimension cur_w = 0;
+	XtVaGetValues(st->buttons[idx], XtNwidth, &cur_w, NULL);
+
+	if (tab_x < st->scroll_x + 4)
+		st->scroll_x = tab_x - 4;
+	else if (tab_x + (int)cur_w > st->scroll_x + (int)bar_w - 4)
+		st->scroll_x = tab_x + (int)cur_w - (int)bar_w + 4;
+
+	xr_tabs_relayout_bar(st);
+}
+
+static void xr_tabs_wheel_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_tabs_state *st = (xr_tabs_state *)client;
+	(void)w; (void)cont;
+	if (!st || ev->type != ButtonPress) return;
+	if (ev->xbutton.button == Button4) {
+		st->scroll_x -= 32;
+		xr_tabs_relayout_bar(st);
+	} else if (ev->xbutton.button == Button5) {
+		st->scroll_x += 32;
+		xr_tabs_relayout_bar(st);
 	}
 }
 
@@ -609,14 +885,13 @@ static Widget xr_find_focusable_child(Widget w) {
 static void xr_tabs_select(xr_tabs_state *st, int idx) {
 	if (!st || idx < 0 || idx >= st->count) return;
 	st->active_idx = idx;
-	int i;
+	xr_tabs_relayout_bar(st);
 
+	int i;
 	for (i = 0; i < st->count; i++) {
 		bool active = (i == idx);
-		if (st->buttons[i]) {
-			xr_tabs_relayout_bar(st);
+		if (st->buttons[i])
 			XRenderCanvasRedraw(st->buttons[i]);
-		}
 
 		if (!st->is_tabbing_only && st->pages[i]) {
 			XtSetMappedWhenManaged(st->pages[i], active ? True : False);
@@ -624,7 +899,11 @@ static void xr_tabs_select(xr_tabs_state *st, int idx) {
 				if (active) {
 					XtMapWidget(st->pages[i]);
 					XRaiseWindow(XtDisplay(st->pages[i]), XtWindow(st->pages[i]));
+					if (XtIsSubclass(st->pages[i], xrCanvasWidgetClass))
+						XRenderCanvasRedraw(st->pages[i]);
 					Widget focus_w = xr_find_focusable_child(st->pages[i]);
+					if (!focus_w && XtIsSubclass(st->pages[i], xrCanvasWidgetClass))
+						focus_w = st->pages[i];
 					if (focus_w) {
 						XtSetKeyboardFocus(st->root_grid, focus_w);
 						if (XtIsRealized(focus_w))
@@ -643,15 +922,123 @@ static void xr_tabs_select(xr_tabs_state *st, int idx) {
 		st->select_cb(st->tab_bar, st->select_data, (XtPointer)(intptr_t)idx);
 }
 
-static void xr_tab_btn_cb(Widget w, XtPointer client, XtPointer call) {
+static void xr_tab_rename_commit(Widget w, XtPointer client, XtPointer call);
+static void xr_tab_close_rename(xr_tabs_state *st) {
+	if (!st || !st->rename_popup || !st->rename_open) return;
+	st->rename_open = False;
+	XtUngrabPointer(st->rename_popup, CurrentTime);
+	XtPopdown(st->rename_popup);
+}
+
+static void xr_tab_rename_focus_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_tabs_state *st = (xr_tabs_state *)client;
+	(void)cont;
+	if (!st || !st->rename_open || ev->type != FocusOut) return;
+	if (ev->xfocus.mode == NotifyGrab || ev->xfocus.mode == NotifyUngrab) return;
+
+	xr_tab_rename_commit(w, st, NULL);
+}
+
+static void xr_tab_rename_btn_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_tabs_state *st = (xr_tabs_state *)client;
+	(void)cont;
+	if (!st || !st->rename_popup || ev->type != ButtonPress) return;
+
+	Dimension pw = 0, ph = 0;
+	XtVaGetValues(w, XtNwidth, &pw, XtNheight, &ph, NULL);
+
+	/* Commit the rename when clicking outside the popup shell bounds */
+	if (ev->xbutton.window != XtWindow(st->rename_field) &&
+		(ev->xbutton.x < 0 || ev->xbutton.y < 0 ||
+			ev->xbutton.x >= (int)pw || ev->xbutton.y >= (int)ph)) {
+		xr_tab_rename_commit(st->rename_field, st, NULL);
+	}
+}
+
+static void xr_tab_rename_commit(Widget w, XtPointer client, XtPointer call) {
 	xr_tabs_state *st = (xr_tabs_state *)client;
 	(void)call;
+	if (!st || !st->rename_popup) return;
+
+	String val = TextFieldGetString(w);
+	if (val && *val && st->rename_idx >= 0 && st->rename_idx < st->count) {
+		free(st->titles[st->rename_idx]);
+		st->titles[st->rename_idx] = strdup(val);
+		int btn_w = xr_tab_calc_width(st->buttons[st->rename_idx], val);
+		XtVaSetValues(st->buttons[st->rename_idx], XtNwidth, (Dimension)btn_w, NULL);
+		xr_tabs_relayout_bar(st);
+		XRenderCanvasRedraw(st->buttons[st->rename_idx]);
+		if (st->select_cb)
+			st->select_cb(st->tab_bar, st->select_data, (XtPointer)(intptr_t)st->rename_idx);
+	}
+	XtFree(val);
+	xr_tab_close_rename(st);
+}
+
+static void xr_tab_rename_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_tabs_state *st = (xr_tabs_state *)client;
+	(void)w; (void)cont;
+	if (st && st->rename_popup && ev->type == KeyPress && XLookupKeysym(&ev->xkey, 0) == XK_Escape) {
+		xr_tab_close_rename(st);
+	}
+}
+
+static void xr_tab_open_rename(xr_tabs_state *st, int idx) {
+	if (!st || idx < 0 || idx >= st->count || !st->buttons[idx]) return;
+	if (!st->rename_popup) {
+		st->rename_popup = XtVaCreatePopupShell("tabRenamePopup",
+			overrideShellWidgetClass, st->tab_bar,
+			XtNborderWidth, 1,
+			NULL);
+		st->rename_field = XtVaCreateManagedWidget("tabRenameField",
+			textfieldWidgetClass, st->rename_popup,
+			XtNwidth, 120,
+			XtNheight, 22,
+			XtNborderWidth, 0,
+			XtNbackground, 0xFFFFFF,
+			NULL);
+		XtAddCallback(st->rename_field, XtNactivateCallback, xr_tab_rename_commit, st);
+		XtAddEventHandler(st->rename_field, KeyPressMask, False, xr_tab_rename_key_eh, st);
+		XtAddEventHandler(st->rename_field, FocusChangeMask, False, xr_tab_rename_focus_eh, st);
+		XtAddEventHandler(st->rename_popup, ButtonPressMask, False, xr_tab_rename_btn_eh, st);
+	}
+
+	st->rename_idx = idx;
+	st->rename_open = True;
+	Window child;
+	int rx = 0, ry = 0;
+	Dimension bw = 0, bh = 0;
+	XtVaGetValues(st->buttons[idx], XtNwidth, &bw, XtNheight, &bh, NULL);
+	XTranslateCoordinates(XtDisplay(st->buttons[idx]), XtWindow(st->buttons[idx]),
+		DefaultRootWindow(XtDisplay(st->buttons[idx])), 0, 0, &rx, &ry, &child);
+
+	XtVaSetValues(st->rename_popup, XtNx, rx, XtNy, ry, XtNwidth, bw > 90 ? bw : 90, XtNheight, bh, NULL);
+	XtVaSetValues(st->rename_field, XtNstring, st->titles[idx] ? st->titles[idx] : "",
+		XtNwidth, bw > 90 ? bw : 90, XtNheight, bh, NULL);
+	XtPopup(st->rename_popup, XtGrabExclusive);
+	XtGrabPointer(st->rename_popup, True, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+	XtSetKeyboardFocus(st->rename_popup, st->rename_field);
+	XSetInputFocus(XtDisplay(st->rename_field), XtWindow(st->rename_field), RevertToParent, CurrentTime);
+}
+
+static void xr_tab_btn_cb(Widget w, XtPointer client, XtPointer call) {
+	xr_tabs_state *st = (xr_tabs_state *)client;
+	XRenderCanvasCallbackStruct *cbs = (XRenderCanvasCallbackStruct *)call;
+	Time ev_time = (cbs && cbs->event && cbs->event->type == ButtonRelease)
+		? cbs->event->xbutton.time : CurrentTime;
 	int i;
 
 	if (!st) return;
 	for (i = 0; i < st->count; i++) {
 		if (st->buttons[i] == w) {
+			bool dbl = (st->is_tabbing_only && st->last_click_idx == i
+				&& ev_time != CurrentTime && st->last_click_time != CurrentTime
+				&& (ev_time - st->last_click_time) < 400);
+			st->last_click_idx = i;
+			st->last_click_time = ev_time;
 			xr_tabs_select(st, i);
+			if (dbl)
+				xr_tab_open_rename(st, i);
 			break;
 		}
 	}
@@ -707,24 +1094,49 @@ static void xr_tab_btn_expose(Widget w, XtPointer client, XtPointer call) {
 	if (!active)
 		XrFillRect(ctx, 0, (int)height - 1, width, 1);
 
-	/* 4. Center label horizontally and vertically */
+	/* 4. Center label horizontally and vertically, truncating with "..." if needed */
 	if (*title) {
 		if (!ctx->font)
 			ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
-		int tw = XrTextWidth(ctx, title, (int)strlen(title));
+
+		char disp_buf[256];
+		const char *label = title;
+		int len = (int)strlen(title);
+		int max_w = (int)width - 10;
+		int tw = XrTextWidth(ctx, label, len);
+
+		if (tw > max_w && max_w > 0) {
+			int keep = len;
+			if (keep > (int)sizeof(disp_buf) - 4)
+				keep = (int)sizeof(disp_buf) - 4;
+			while (keep > 0) {
+				memcpy(disp_buf, title, (size_t)keep);
+				memcpy(disp_buf + keep, "...", 4);
+				tw = XrTextWidth(ctx, disp_buf, keep + 3);
+				if (tw <= max_w)
+					break;
+				keep--;
+			}
+			if (keep == 0) {
+				memcpy(disp_buf, "...", 4);
+				tw = XrTextWidth(ctx, disp_buf, 3);
+			}
+			label = disp_buf;
+			len = (int)strlen(label);
+		}
+
 		int tx = ((int)width - tw) / 2;
 		if (tx < 4) tx = 4;
 		int ty = ((int)height + ctx->font->ascent - ctx->font->descent) / 2;
 		XrSetColorRGBA(ctx, 15, 23, 42, 255);
-		XrDrawText(ctx, tx, ty, title, (int)strlen(title));
+		XrDrawText(ctx, tx, ty, label, len);
 	}
 }
 
 static Widget xr_tabs_add_button(xr_tabs_state *st, const char *title, int slot) {
 	if (!st || st->count >= MAX_XR_TABS) return NULL;
 	int idx = (slot >= 0 && slot < st->count) ? slot : st->count;
-	int btn_w = (int)(strlen(title ? title : "") * 7) + 16;
-	if (btn_w < 50) btn_w = 50;
+	int btn_w = xr_tab_calc_width(NULL, title);
 
 	Widget btn = XtVaCreateManagedWidget("tabButton",
 		xrCanvasWidgetClass, st->tab_bar,
@@ -733,7 +1145,13 @@ static Widget xr_tabs_add_button(xr_tabs_state *st, const char *title, int slot)
 		XtNheight, 25,
 		XtNborderWidth, 0,
 		XtNhighlightThickness, 0,
+		XtNresizable, True,
 		NULL);
+
+	int exact_w = xr_tab_calc_width(btn, title);
+	if (exact_w != btn_w)
+		XtVaSetValues(btn, XtNwidth, (Dimension)exact_w, NULL);
+
 	XtAddCallback(btn, XtNexposeCallback, xr_tab_btn_expose, st);
 	XtAddCallback(btn, XtNcallback, xr_tab_btn_cb, st);
 
@@ -865,15 +1283,17 @@ static void xr_frame_draw_to_window(Widget w, xr_frame_state *st) {
 	if (!dst) return;
 
 	int i, sw = st->shadow_width > 0 ? st->shadow_width : 1;
-	uint8_t r, g, b, a;
-	XRenderColor light, dark, solid;
 
-	unpack_rgba(st->light_color, &r, &g, &b, &a);
-	light = (XRenderColor) {r * 257, g * 257, b * 257, a * 257};
-	unpack_rgba(st->dark_color, &r, &g, &b, &a);
-	dark = (XRenderColor) {r * 257, g * 257, b * 257, a * 257};
-	unpack_rgba(st->solid_color, &r, &g, &b, &a);
-	solid = (XRenderColor) {r * 257, g * 257, b * 257, a * 257};
+	/* Derive bevel colors from the frame's background pixel so colored frames tint their border */
+	XColor bg_xc = {.pixel = w->core.background_pixel & 0x00FFFFFFUL};
+	XQueryColor(dpy, w->core.colormap, &bg_xc);
+	uint32_t lr = bg_xc.red + (0xFFFF - bg_xc.red) / 2;
+	uint32_t lg = bg_xc.green + (0xFFFF - bg_xc.green) / 2;
+	uint32_t lb = bg_xc.blue + (0xFFFF - bg_xc.blue) / 2;
+	XRenderColor light = {(uint16_t)lr, (uint16_t)lg, (uint16_t)lb, 0xFFFF};
+	XRenderColor dark = {(uint16_t)(bg_xc.red / 2), (uint16_t)(bg_xc.green / 2), (uint16_t)(bg_xc.blue / 2), 0xFFFF};
+	XRenderColor solid = {(uint16_t)(bg_xc.red / 3), (uint16_t)(bg_xc.green / 3), (uint16_t)(bg_xc.blue / 3), 0xFFFF};
+	XRenderColor flat = {bg_xc.red, bg_xc.green, bg_xc.blue, 0xFFFF};
 
 	switch (st->shadow_type) {
 		case Blank:
@@ -887,7 +1307,6 @@ static void xr_frame_draw_to_window(Widget w, xr_frame_state *st) {
 			}
 			break;
 		case Raised:
-		case Plateau:
 			for (i = 0; i < sw; i++) {
 				XRenderFillRectangle(dpy, PictOpSrc, dst, &light, i, i, (unsigned)(width - i * 2), 1);
 				XRenderFillRectangle(dpy, PictOpSrc, dst, &light, i, i, 1, (unsigned)(height - i * 2));
@@ -896,7 +1315,6 @@ static void xr_frame_draw_to_window(Widget w, xr_frame_state *st) {
 			}
 			break;
 		case Lowered:
-		case Trough:
 			for (i = 0; i < sw; i++) {
 				XRenderFillRectangle(dpy, PictOpSrc, dst, &dark, i, i, (unsigned)(width - i * 2), 1);
 				XRenderFillRectangle(dpy, PictOpSrc, dst, &dark, i, i, 1, (unsigned)(height - i * 2));
@@ -904,6 +1322,32 @@ static void xr_frame_draw_to_window(Widget w, xr_frame_state *st) {
 				XRenderFillRectangle(dpy, PictOpSrc, dst, &light, (int)width - 1 - i, i, 1, (unsigned)(height - i * 2));
 			}
 			break;
+		case Plateau:
+		case Trough: {
+				/* Ridge/Groove with a flat top/bottom strip between the outer and inner bevels */
+				XRenderColor c1 = (st->shadow_type == Plateau) ? light : dark;
+				XRenderColor c2 = (st->shadow_type == Plateau) ? dark : light;
+				/* Outer bevel (inset 0) */
+				XRenderFillRectangle(dpy, PictOpSrc, dst, &c1, 0, 0, width, 1);
+				XRenderFillRectangle(dpy, PictOpSrc, dst, &c1, 0, 0, 1, height);
+				XRenderFillRectangle(dpy, PictOpSrc, dst, &c2, 0, (int)height - 1, width, 1);
+				XRenderFillRectangle(dpy, PictOpSrc, dst, &c2, (int)width - 1, 0, 1, height);
+				/* Flat top / bottom middle band (inset 1) */
+				if (width > 2 && height > 2) {
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &flat, 1, 1, (unsigned)(width - 2), 1);
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &flat, 1, (int)height - 2, (unsigned)(width - 2), 1);
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &flat, 1, 1, 1, (unsigned)(height - 2));
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &flat, (int)width - 2, 1, 1, (unsigned)(height - 2));
+				}
+				/* Inner bevel (inset 2) */
+				if (width > 4 && height > 4) {
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &c2, 2, 2, (unsigned)(width - 4), 1);
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &c2, 2, 2, 1, (unsigned)(height - 4));
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &c1, 2, (int)height - 3, (unsigned)(width - 4), 1);
+					XRenderFillRectangle(dpy, PictOpSrc, dst, &c1, (int)width - 3, 2, 1, (unsigned)(height - 4));
+				}
+				break;
+			}
 		case Ridge:
 		case Groove: {
 				XRenderColor c1 = (st->shadow_type == Ridge) ? light : dark;
@@ -946,7 +1390,7 @@ void xr_frame_set_style(ats_wnd frame, XtShadowType shadow_type, int shadow_widt
 	int clamped = shadow_width < 0 ? 0 : shadow_width;
 	st->shadow_type = shadow_type;
 	st->shadow_width = clamped;
-	int pad = (shadow_type == Blank) ? 0 : (clamped + 2);
+	int pad = clamped + 2;
 	XtVaSetValues(frame, XtNdefaultDistance, pad, NULL);
 	if (XtIsRealized(frame)) {
 		XClearArea(XtDisplay(frame), XtWindow(frame), 0, 0, 0, 0, True);
@@ -962,7 +1406,7 @@ ats_wnd xr_create_frame(ats_wnd on, XtShadowType shadow_type, int shadow_width) 
 	st->solid_color = 0x1E293BFF;
 	st->shadow_type = shadow_type;
 	st->shadow_width = shadow_width > 0 ? shadow_width : 1;
-	int pad = (shadow_type == Blank) ? 1 : (st->shadow_width + 2);
+	int pad = st->shadow_width + 2;
 	Widget frame = XtVaCreateManagedWidget("frame",
 		formWidgetClass, on,
 		XtNwidth, 16,
@@ -1006,7 +1450,7 @@ void xr_frame_set_width(ats_wnd frame, int shadow_width) {
 		xr_frame_set_style(frame, st->shadow_type, shadow_width);
 }
 
-/* --- 3. ComboBox (TextField + Drop Button + OverrideShell List) --- */
+/* --- 3. ComboBox (Editable TextField + Drop Button + Dismissible OverrideShell List) --- */
 
 typedef struct {
 	Widget container;
@@ -1021,14 +1465,20 @@ typedef struct {
 	void *cb_data;
 } xr_combo_state;
 
+static void xr_combo_close_popup(xr_combo_state *st) {
+	if (!st || !st->popup || !st->open) return;
+	st->open = false;
+	XtUngrabPointer(st->popup, CurrentTime);
+	XtPopdown(st->popup);
+}
+
 static void xr_combo_list_select(Widget w, XtPointer client, XtPointer call) {
 	xr_combo_state *st = (xr_combo_state *)client;
 	XawListReturnStruct *ret = (XawListReturnStruct *)call;
 	(void)w;
 	if (!st || !ret) return;
 
-	XtPopdown(st->popup);
-	st->open = false;
+	xr_combo_close_popup(st);
 	if (ret->string) {
 		XtVaSetValues(st->field, XtNstring, ret->string, NULL);
 		if (st->handler)
@@ -1036,14 +1486,54 @@ static void xr_combo_list_select(Widget w, XtPointer client, XtPointer call) {
 	}
 }
 
+static void xr_combo_popup_btn_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_combo_state *st = (xr_combo_state *)client;
+	(void)cont;
+	if (!st || !st->open || ev->type != ButtonPress) return;
+
+	/* Check if click happened outside the popup window */
+	int rx = ev->xbutton.x_root;
+	int ry = ev->xbutton.y_root;
+	Window child;
+	int px = 0, py = 0;
+	Dimension pw = 0, ph = 0;
+	XtVaGetValues(w, XtNwidth, &pw, XtNheight, &ph, NULL);
+	XTranslateCoordinates(XtDisplay(w), XtWindow(w),
+		DefaultRootWindow(XtDisplay(w)), 0, 0, &px, &py, &child);
+
+	if (rx < px || ry < py || rx >= px + (int)pw || ry >= py + (int)ph) {
+		xr_combo_close_popup(st);
+		if (cont) *cont = False;
+	}
+}
+
+static void xr_combo_popup_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_combo_state *st = (xr_combo_state *)client;
+	(void)w; (void)cont;
+	if (!st || !st->open || ev->type != KeyPress) return;
+	if (XLookupKeysym(&ev->xkey, 0) == XK_Escape) {
+		xr_combo_close_popup(st);
+		if (cont) *cont = False;
+	}
+}
+
+static void xr_combo_field_activate(Widget w, XtPointer client, XtPointer call) {
+	xr_combo_state *st = (xr_combo_state *)client;
+	(void)w; (void)call;
+	if (!st || !st->field) return;
+	String str = TextFieldGetString(st->field);
+	if (st->handler)
+		st->handler(st->container, st->cb_data, (XtPointer)(str ? str : ""));
+	XtFree(str);
+}
+
 static void xr_combo_toggle_popup(Widget w, XtPointer client, XtPointer call) {
 	xr_combo_state *st = (xr_combo_state *)client;
 	(void)w; (void)call;
-	if (!st || st->count <= 0) return;
+	if (!st || !st->popup || st->count <= 0) return;
 
 	if (st->open) {
-		XtPopdown(st->popup);
-		st->open = false;
+		xr_combo_close_popup(st);
 		return;
 	}
 
@@ -1055,8 +1545,98 @@ static void xr_combo_toggle_popup(Widget w, XtPointer client, XtPointer call) {
 		DefaultRootWindow(XtDisplay(st->container)), 0, (int)ch, &rx, &ry, &child);
 
 	XtVaSetValues(st->popup, XtNx, rx, XtNy, ry, XtNwidth, cw > 80 ? cw : 120, NULL);
-	XtPopup(st->popup, XtGrabNonexclusive);
+	XtPopup(st->popup, XtGrabExclusive);
+	XtGrabPointer(st->popup, True, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
 	st->open = true;
+}
+
+static void xr_combo_field_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_combo_state *st = (xr_combo_state *)client;
+	(void)w;
+	if (!st || !ev || ev->type != KeyPress) return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	if ((ks == XK_Down || ks == XK_KP_Down) && !st->open && st->popup && st->count > 0) {
+		xr_combo_toggle_popup(st->drop_btn, st, NULL);
+		if (st->list && XtIsRealized(st->list)) {
+			XtSetKeyboardFocus(st->popup, st->list);
+			XSetInputFocus(XtDisplay(st->list), XtWindow(st->list), RevertToParent, CurrentTime);
+		}
+		if (cont) *cont = False;
+	}
+}
+
+ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
+	_platform_cb handler, void *cb_data) {
+	xr_combo_state *st = calloc(1, sizeof(xr_combo_state));
+	if (!st) return NULL;
+	st->items = data;
+	st->count = datasize;
+	st->handler = handler;
+	st->cb_data = cb_data;
+
+	st->container = XtVaCreateManagedWidget("combo", formWidgetClass, on,
+		XtNwidth, 122,
+		XtNheight, 24,
+		XtNborderWidth, 1,
+		XtNdefaultDistance, 0,
+		NULL);
+
+	st->field = XtVaCreateManagedWidget("comboField", textfieldWidgetClass, st->container,
+		XtNwidth, 100,
+		XtNheight, 22,
+		XtNborderWidth, 0,
+		XtNbackground, 0xFFFFFF,
+		XtNeditable, True,
+		XtNallowSelection, True,
+		XtNdisplayCaret, False,
+		XtNstring, ((data && datasize > 0 && data[0]) ? data[0] : ""),
+		XtNleft, XawChainLeft,
+		XtNright, XawChainRight,
+		NULL);
+	TextFieldAutoFocus(st->field);
+	ats_clipboard_bind(st->field);
+	XtAddCallback(st->field, XtNactivateCallback, xr_combo_field_activate, st);
+	XtAddEventHandler(st->field, KeyPressMask, False, xr_combo_field_key_eh, st);
+
+	st->drop_btn = XtVaCreateManagedWidget("comboBtn", xrCanvasWidgetClass, st->container,
+		XtNlabel, "v",
+		XtNwidth, 20,
+		XtNheight, 22,
+		XtNcornerRadius, 0,
+		XtNfromHoriz, st->field,
+		XtNleft, XawChainRight,
+		XtNright, XawChainRight,
+		NULL);
+
+	XtAddCallback(st->drop_btn, XtNcallback, xr_combo_toggle_popup, st);
+	XtAddCallback(st->container, XtNdestroyCallback, xr_free_state_cb, st);
+
+	if (data && datasize > 0) {
+		st->popup = XtVaCreatePopupShell("comboPopup", overrideShellWidgetClass,
+			st->container, XtNborderWidth, 1, NULL);
+		XtAddEventHandler(st->popup, ButtonPressMask, False, xr_combo_popup_btn_eh, st);
+		XtAddEventHandler(st->popup, KeyPressMask, False, xr_combo_popup_key_eh, st);
+		Widget vp = XtVaCreateManagedWidget("comboVP", viewportWidgetClass, st->popup,
+			XtNallowVert, True, XtNheight, datasize > 8 ? 160 : datasize * 20 + 6,
+			XtNborderWidth, 0, NULL);
+		st->list = XtVaCreateManagedWidget("comboList", listWidgetClass, vp,
+			XtNlist, data,
+			XtNnumberStrings, datasize,
+			XtNdefaultColumns, 1,
+			XtNforceColumns, True,
+			NULL);
+		XtAddCallback(st->list, XtNcallback, xr_combo_list_select, st);
+	}
+
+	return st->container;
+}
+
+void xr_combo_set_text(ats_wnd combo, const char *text) {
+	if (!combo || !text) return;
+	Widget field = XtNameToWidget(combo, "comboField");
+	if (field)
+		XtVaSetValues(field, XtNstring, text, NULL);
 }
 
 static void xr_checkradio_expose(Widget w, XtPointer client, XtPointer call) {
@@ -1146,69 +1726,6 @@ ats_wnd xr_create_checkradio(ats_wnd on, const char *label, Widget radio_leader,
 	return cr;
 }
 
-ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
-	_platform_cb handler, void *cb_data) {
-	xr_combo_state *st = calloc(1, sizeof(xr_combo_state));
-	if (!st) return NULL;
-	st->items = data;
-	st->count = datasize;
-	st->handler = handler;
-	st->cb_data = cb_data;
-
-	st->container = XtVaCreateManagedWidget("combo", formWidgetClass, on,
-		XtNwidth, 122,
-		XtNheight, 24,
-		XtNborderWidth, 1,
-		XtNdefaultDistance, 0,
-		NULL);
-
-	st->field = XtVaCreateManagedWidget("comboField", textfieldWidgetClass, st->container,
-		XtNwidth, 100,
-		XtNheight, 22,
-		XtNborderWidth, 0,
-		XtNbackground, 0xFFFFFF,
-		XtNstring, ((data && datasize > 0 && data[0]) ? data[0] : ""),
-		XtNleft, XawChainLeft,
-		XtNright, XawChainRight,
-		NULL);
-
-	st->drop_btn = XtVaCreateManagedWidget("comboBtn", xrCanvasWidgetClass, st->container,
-		XtNlabel, "v",
-		XtNwidth, 20,
-		XtNheight, 22,
-		XtNcornerRadius, 0,
-		XtNfromHoriz, st->field,
-		XtNleft, XawChainRight,
-		XtNright, XawChainRight,
-		NULL);
-
-	XtAddCallback(st->drop_btn, XtNcallback, xr_combo_toggle_popup, st);
-	XtAddCallback(st->container, XtNdestroyCallback, xr_free_state_cb, st);
-
-	if (data && datasize > 0) {
-		st->popup = XtVaCreatePopupShell("comboPopup", overrideShellWidgetClass,
-			st->container, XtNborderWidth, 1, NULL);
-		Widget vp = XtVaCreateManagedWidget("comboVP", viewportWidgetClass, st->popup,
-			XtNallowVert, True, XtNheight, datasize > 8 ? 160 : datasize * 20 + 6,
-			XtNborderWidth, 0, NULL);
-		st->list = XtVaCreateManagedWidget("comboList", listWidgetClass, vp,
-			XtNlist, data,
-			XtNnumberStrings, datasize,
-			XtNdefaultColumns, 1,
-			XtNforceColumns, True,
-			NULL);
-		XtAddCallback(st->list, XtNcallback, xr_combo_list_select, st);
-	}
-
-	return st->container;
-}
-
-void xr_combo_set_text(ats_wnd combo, const char *text) {
-	if (!combo || !text) return;
-	Widget field = XtNameToWidget(combo, "comboField");
-	if (field)
-		XtVaSetValues(field, XtNstring, text, NULL);
-}
 
 /* =========================================================================
  * Phase 3: XRender Tooltip & Shadow Frame Replacements
@@ -1248,7 +1765,7 @@ static void xr_tooltip_show_timer(XtPointer client, XtIntervalId *id) {
 	if (!mgr || !mgr->active_tip) return;
 
 	mgr->delay_id = 0;
-	int w = (int)(strlen(mgr->active_tip) * 7) + 18;
+	int w = (int)(strlen(mgr->active_tip) * 8) + 18;
 	int h = 24;
 	if (w < 48) w = 48;
 
@@ -1348,51 +1865,167 @@ void xr_tooltip_add(Widget tooltip_shell, Widget target, const char *tip) {
 	XtAddCallback(target, XtNdestroyCallback, xr_tooltip_binding_destroy, b);
 }
 
-/* --- 4. Ruler (xrCanvas Graduated Tick Marks) --- */
+/* --- 4. Ruler (xrCanvas Graduated Ticks + Fractional Labels + Drag/Key Scroll) --- */
+
+typedef struct {
+	int offset_px;     /* Horizontal scroll offset in pixels (matches MwRuler drag/key behavior) */
+	int drag_x;
+	int pref_height;   /* Caller-supplied height, or 0 to use actual widget height / 26px fallback */
+	bool dragging;
+	Cursor cursor;
+} xr_ruler_state;
+
+static int xr_floor_div(int a, int b) {
+	int q = a / b;
+	int r = a % b;
+	if (r != 0 && ((r < 0) != (b < 0)))
+		q--;
+	return q;
+}
+
+static int xr_pos_mod(int a, int b) {
+	int m = a % b;
+	if (m < 0) m += b;
+	return m;
+}
 
 static void xr_ruler_expose(Widget w, XtPointer client, XtPointer call) {
-	(void)client; (void)call;
-	Dimension width = 0, height = 0;
-	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
+	xr_ruler_state *st = (xr_ruler_state *)client;
+	(void)call;
+	Dimension width = 0, actual_h = 0;
+	XtVaGetValues(w, XtNwidth, &width, XtNheight, &actual_h, NULL);
+	int height = actual_h > 0 ? (int)actual_h : ((st && st->pref_height > 0) ? st->pref_height : 26);
 	if (width <= 0 || height <= 0) return;
 
 	ats_xr_rect(w, 0, 0, width, height, 0xF8FAFCFF, true);
 	ats_xr_rect(w, 0, 0, width, height, 0xCBD5E1FF, false);
 
-	char num[16];
-	int x;
-	for (x = 0; x < (int)width; x += 10) {
-		int tick_h = (x % 100 == 0) ? 14 : ((x % 50 == 0) ? 10 : 5);
-		ats_xr_rect(w, x, 0, 1, tick_h, 0x334155FF, true);
-		if (x % 100 == 0 && x > 0) {
-			snprintf(num, sizeof(num), "%d", x);
-			ats_xr_text(w, x + 2, 22, num, 0x0F172AFF);
+	/* Scale tick line lengths proportionally to ruler height */
+	int h_major = height > 40 ? height / 3 : 12;
+	int h_half = height > 40 ? height / 4 : 9;
+	int h_quarter = height > 40 ? height / 6 : 6;
+	int h_tenth = height > 40 ? height / 10 : 4;
+	int label_y = height - h_major - 6;
+	if (label_y < 13) label_y = 13;
+
+	int off = st ? st->offset_px : 0;
+	/* 100px = 1.0 major unit; 50px = 0.5; 25px = 1/4 tick; 10px = 1/10 tick */
+	int start_val = xr_floor_div(-off, 5) * 5 - 10;
+	int val, end_val = (-off) + (int)width + 10;
+	char num[24];
+
+	for (val = start_val; val <= end_val; val += 5) {
+		int m100 = xr_pos_mod(val, 100);
+		bool is_major = (m100 == 0);
+		bool is_half = (m100 == 50);
+		bool is_quarter = (m100 == 25 || m100 == 75);
+		bool is_tenth = (xr_pos_mod(val, 10) == 0);
+
+		if (!is_major && !is_half && !is_quarter && !is_tenth)
+			continue;
+
+		int x = val + off;
+		if (x < 0 || x >= (int)width) continue;
+
+		int tick_h = is_major ? h_major : (is_half ? h_half : (is_quarter ? h_quarter : h_tenth));
+		ats_xr_rect(w, x, height - tick_h, 1, tick_h, 0x334155FF, true);
+
+		if (is_major) {
+			int whole = xr_floor_div(val, 100);
+			snprintf(num, sizeof(num), "%d", whole);
+			ats_xr_text(w, x + 3, label_y, num, 0x0F172AFF);
+		} else if (is_half) {
+			double half_val = (double)val / 100.0;
+			snprintf(num, sizeof(num), "%.1f", half_val);
+			ats_xr_text(w, x + 3, label_y, num, 0x475569FF);
 		}
 	}
 }
 
+static void xr_ruler_input(Widget w, XtPointer client, XtPointer call) {
+	xr_ruler_state *st = (xr_ruler_state *)client;
+	XRenderCanvasCallbackStruct *cbs = (XRenderCanvasCallbackStruct *)call;
+	XEvent *ev = cbs ? cbs->event : NULL;
+	if (!st || !ev) return;
+
+	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
+		st->dragging = true;
+		st->drag_x = ev->xbutton.x;
+		if (XtIsRealized(w))
+			XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
+	} else if (ev->type == MotionNotify && st->dragging) {
+		int dx = ev->xmotion.x - st->drag_x;
+		if (dx != 0) {
+			st->offset_px += dx;
+			st->drag_x = ev->xmotion.x;
+			XRenderCanvasRedraw(w);
+		}
+	} else if (ev->type == ButtonRelease && ev->xbutton.button == Button1) {
+		st->dragging = false;
+	} else if (ev->type == KeyPress) {
+		KeySym ks = XLookupKeysym(&ev->xkey, 0);
+		Dimension width = 0;
+		XtVaGetValues(w, XtNwidth, &width, NULL);
+		int page_step = width > 40 ? (int)width - 20 : 100;
+		bool changed = true;
+
+		if (ks == XK_Left)
+			st->offset_px += 10;
+		else if (ks == XK_Right)
+			st->offset_px -= 10;
+		else if (ks == XK_Prior || ks == XK_Page_Up)
+			st->offset_px += page_step;
+		else if (ks == XK_Next || ks == XK_Page_Down)
+			st->offset_px -= page_step;
+		else if (ks == XK_Home)
+			st->offset_px = 0;
+		else
+			changed = false;
+
+		if (changed)
+			XRenderCanvasRedraw(w);
+	}
+}
+
+static void xr_ruler_realize_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_ruler_state *st = (xr_ruler_state *)client;
+	(void)cont;
+	if (!st || !ev || ev->type != MapNotify) return;
+	if (st->cursor == None && XtIsRealized(w)) {
+		st->cursor = XCreateFontCursor(XtDisplay(w), XC_sb_h_double_arrow);
+		XDefineCursor(XtDisplay(w), XtWindow(w), st->cursor);
+	}
+}
+
+static void xr_ruler_destroy(Widget w, XtPointer client, XtPointer call) {
+	xr_ruler_state *st = (xr_ruler_state *)client;
+	(void)call;
+	if (!st) return;
+	if (st->cursor != None && XtDisplayOfObject(w))
+		XFreeCursor(XtDisplayOfObject(w), st->cursor);
+	free(st);
+}
+
 ats_wnd xr_create_ruler(ats_wnd on, int width, int height) {
+	xr_ruler_state *st = calloc(1, sizeof(xr_ruler_state));
+	if (!st) return NULL;
+
+	st->pref_height = height > 0 ? height : 0;
+	int init_h = st->pref_height > 0 ? st->pref_height : 26;
+
 	Widget w = XtVaCreateManagedWidget("Ruler", xrCanvasWidgetClass, on,
-		XtNwidth, width,
-		XtNheight, height,
+		XtNwidth, width > 0 ? width : 200,
+		XtNheight, init_h,
 		XtNborderWidth, 0,
 		NULL);
-	XtAddCallback(w, XtNexposeCallback, xr_ruler_expose, NULL);
+
+	XtAddCallback(w, XtNexposeCallback, xr_ruler_expose, st);
+	XtAddCallback(w, XtNinputCallback, xr_ruler_input, st);
+	XtAddCallback(w, XtNdestroyCallback, xr_ruler_destroy, st);
+	XtAddEventHandler(w, StructureNotifyMask, False, xr_ruler_realize_eh, st);
 	return w;
 }
 
-#define MAX_GRAD_STOPS 16
-
-typedef struct {
-	int grad_w;
-	int grad_h;
-	int colours;
-	double angle_deg;
-	int z_mode;
-	int num_stops;
-	XRenderColor stops[MAX_GRAD_STOPS];
-	XFixed offsets[MAX_GRAD_STOPS];
-} xr_gradient_spec;
 
 static bool xr_parse_gradient(Display *dpy, const char *spec, xr_gradient_spec *out) {
 	if (!dpy || !spec || !*spec || !out)
@@ -1454,27 +2087,37 @@ void ats_xr_gradient_fill(ats_wnd canvas, int x, int y, int w, int h, const char
 		return;
 	}
 
+	/* Render smooth multi-stop linear gradient scanline-by-scanline (avoids Xorg/Xwayland
+	 * vertical XLinearGradient shader bug when p1.x == p2.x and works on every X11 server) */
 	double rad = gs.angle_deg * (M_PI / 180.0);
-	double cx = w * 0.5;
-	double cy = h * 0.5;
-	double dx = sin(rad) * cx;
-	double dy = cos(rad) * cy;
+	double sin_a = sin(rad);
+	double cos_a = cos(rad);
+	double max_proj = fabs(sin_a) * (double)w + fabs(cos_a) * (double)h;
+	if (max_proj < 1e-6) max_proj = 1.0;
 
-	XLinearGradient linear;
-	linear.p1.x = XDoubleToFixed(cx - dx);
-	linear.p1.y = XDoubleToFixed(cy - dy);
-	linear.p2.x = XDoubleToFixed(cx + dx);
-	linear.p2.y = XDoubleToFixed(cy + dy);
+	int row;
+	for (row = 0; row < h; row++) {
+		double t = ((double)row * cos_a) / max_proj;
+		if (cos_a < 0.0) t += 1.0;
+		if (t < 0.0) t = 0.0;
+		if (t > 1.0) t = 1.0;
 
-	Picture grad_pic = XRenderCreateLinearGradient(dpy, &linear, gs.offsets, gs.stops, gs.num_stops);
-	if (!grad_pic) {
-		ats_xr_rect(canvas, x, y, w, h, 0x98FB98FF, true);
-		return;
+		/* Find surrounding gradient stops */
+		double pos = t * (double)(gs.num_stops - 1);
+		int idx0 = (int)pos;
+		if (idx0 >= gs.num_stops - 1) idx0 = gs.num_stops - 2;
+		if (idx0 < 0) idx0 = 0;
+		int idx1 = idx0 + 1;
+		double frac = pos - (double)idx0;
+
+		XRenderColor col;
+		col.red = (uint16_t)(gs.stops[idx0].red + (gs.stops[idx1].red - gs.stops[idx0].red) * frac);
+		col.green = (uint16_t)(gs.stops[idx0].green + (gs.stops[idx1].green - gs.stops[idx0].green) * frac);
+		col.blue = (uint16_t)(gs.stops[idx0].blue + (gs.stops[idx1].blue - gs.stops[idx0].blue) * frac);
+		col.alpha = 0xFFFF;
+
+		XRenderFillRectangle(dpy, PictOpSrc, ctx->target, &col, x, y + row, (unsigned int)w, 1);
 	}
-
-	XRenderComposite(dpy, PictOpSrc, grad_pic, None, ctx->target,
-		0, 0, 0, 0, x, y, (unsigned int)w, (unsigned int)h);
-	XRenderFreePicture(dpy, grad_pic);
 }
 
 /* --- 5. Richtext (Editable AsciiText with White Surface) --- */
@@ -1494,30 +2137,190 @@ ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 }
 
 /* =========================================================================
- * XRender Menu Bar Buttons + Xaw95 SimpleMenu Popups
+ * XRender Menu Bar Buttons + Xaw95 SimpleMenu Popups (Separator + Hover Switch)
  * ========================================================================= */
+
+#define MAX_XR_MENUS 24
+
+typedef struct {
+	Widget menubox;
+	Widget buttons[MAX_XR_MENUS];
+	Widget shells[MAX_XR_MENUS];
+	int count;
+	int open_idx;
+} xr_menubar_state;
+
+static void xr_menubar_free_cb(Widget w, XtPointer client, XtPointer call) {
+	(void)w; (void)call;
+	free(client);
+}
+
+static void xr_menubar_draw_separator(Widget w) {
+	if (!w || !XtIsRealized(w)) return;
+	Display *dpy = XtDisplay(w);
+	Window win = XtWindow(w);
+	Dimension width = 0, height = 0;
+	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
+	if (width == 0 || height == 0) return;
+
+	GC gc = XCreateGC(dpy, win, 0, NULL);
+	XSetForeground(dpy, gc, xr_alloc_color(w, "#CBD5E1"));
+	XDrawLine(dpy, win, gc, 0, (int)height - 1, (int)width - 1, (int)height - 1);
+	XFreeGC(dpy, gc);
+}
+
+static void xr_menubar_expose_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	(void)client; (void)cont;
+	if (!ev) return;
+	if (ev->type == Expose || ev->type == ConfigureNotify || ev->type == MapNotify)
+		xr_menubar_draw_separator(w);
+}
+
+static void xr_menubar_popup_menu(xr_menubar_state *st, int idx) {
+	if (!st || idx < 0 || idx >= st->count) return;
+	Widget btn = st->buttons[idx];
+	Widget shell = st->shells[idx];
+	if (!btn || !shell) return;
+
+	if (!XtIsRealized(shell))
+		XtRealizeWidget(shell);
+
+	Position bx = 0, by = 0;
+	XtTranslateCoords(btn, 0, 0, &bx, &by);
+	int menu_x = (int)bx;
+	int menu_y = (int)by + (int)btn->core.height + 2 * (int)btn->core.border_width;
+	int menu_w = (int)shell->core.width + 2 * (int)shell->core.border_width;
+	int menu_h = (int)shell->core.height + 2 * (int)shell->core.border_width;
+	int scr_w = WidthOfScreen(XtScreen(shell));
+	int scr_h = HeightOfScreen(XtScreen(shell));
+
+	if (menu_x + menu_w > scr_w) menu_x = scr_w - menu_w;
+	if (menu_x < 0) menu_x = 0;
+	if (menu_y + menu_h > scr_h) menu_y = scr_h - menu_h;
+	if (menu_y < 0) menu_y = 0;
+
+	st->open_idx = idx;
+	XtVaSetValues(shell, XtNx, (Position)menu_x, XtNy, (Position)menu_y, NULL);
+	XtPopupSpringLoaded(shell);
+}
+
+static void xr_menu_shell_popdown_cb(Widget w, XtPointer client, XtPointer call) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)call;
+	if (!st) return;
+	int i;
+	for (i = 0; i < st->count; i++) {
+		if (st->shells[i] == w && st->open_idx == i) {
+			st->open_idx = -1;
+			break;
+		}
+	}
+}
+
+static void xr_menubtn_event_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)cont;
+	if (!st || !ev) return;
+
+	int i, idx = -1;
+	for (i = 0; i < st->count; i++) {
+		if (st->buttons[i] == w) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx < 0) return;
+
+	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
+		if (st->open_idx == idx) {
+			XtPopdown(st->shells[idx]);
+			st->open_idx = -1;
+		} else {
+			if (st->open_idx >= 0 && st->open_idx < st->count && st->shells[st->open_idx])
+				XtPopdown(st->shells[st->open_idx]);
+			xr_menubar_popup_menu(st, idx);
+		}
+		if (cont) *cont = False;
+	} else if (ev->type == EnterNotify) {
+		/* Switch menus automatically on hover whenever another menu is already open */
+		if (st->open_idx >= 0 && st->open_idx != idx) {
+			if (st->open_idx < st->count && st->shells[st->open_idx])
+				XtPopdown(st->shells[st->open_idx]);
+			xr_menubar_popup_menu(st, idx);
+		}
+	}
+}
+
+static xr_menubar_state *xr_menubar_get_state(Widget menubar) {
+	if (!menubar) return NULL;
+	XtCallbackList cbs = NULL;
+	XtVaGetValues(menubar, XtNdestroyCallback, &cbs, NULL);
+	if (!cbs) return NULL;
+	int i;
+	for (i = 0; cbs[i].callback != NULL; i++) {
+		if (cbs[i].callback == xr_menubar_free_cb && cbs[i].closure)
+			return (xr_menubar_state *)cbs[i].closure;
+	}
+	return NULL;
+}
+
+static void xr_menu_shell_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)w;
+	if (!st || !ev || ev->type != KeyPress || st->count <= 1 || st->open_idx < 0)
+		return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	int dir = 0;
+	if (ks == XK_Right || ks == XK_KP_Right)
+		dir = 1;
+	else if (ks == XK_Left || ks == XK_KP_Left)
+		dir = -1;
+	else
+		return;
+
+	int next_idx = (st->open_idx + dir + st->count) % st->count;
+	if (st->shells[st->open_idx])
+		XtPopdown(st->shells[st->open_idx]);
+	xr_menubar_popup_menu(st, next_idx);
+
+	if (cont)
+		*cont = False;
+}
 
 ats_wnd xr_create_menubar(ats_wnd parent) {
 	XawSimpleMenuAddGlobalActions(XtWidgetToApplicationContext(parent));
-	return XtVaCreateManagedWidget("menubox",
+
+	xr_menubar_state *st = calloc(1, sizeof(xr_menubar_state));
+	if (!st) return NULL;
+	st->open_idx = -1;
+
+	Widget bar = XtVaCreateManagedWidget("menubox",
 		boxWidgetClass, parent,
 		XtNborder, 0,
 		XtNborderWidth, 0,
 		XtNheight, 26,
 		XtNbackground, xr_alloc_color(parent, "#FFFFFF"),
 		XtNhSpace, 0,
-		XtNvSpace, 0,
+		XtNvSpace, 1,
 		NULL);
+
+	st->menubox = bar;
+	XtAddEventHandler(bar, ExposureMask | StructureNotifyMask, False, xr_menubar_expose_eh, st);
+	XtAddCallback(bar, XtNdestroyCallback, xr_menubar_free_cb, st);
+	return bar;
 }
 
 ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *menu_name, Widget *out_shell) {
 	Pixel white = xr_alloc_color(menubar, "#FFFFFF");
+	xr_menubar_state *st = xr_menubar_get_state(menubar);
+
 	Widget btn = XtVaCreateManagedWidget("menubutton",
 		menuButtonWidgetClass, menubar,
 		XtNlabel, label ? label : "",
 		XtNmenuName, menu_name,
-		XtNheight, 22,
-		XtNinternalWidth, 4,
+		XtNheight, 23,
+		XtNinternalWidth, 6,
 		XtNborderWidth, 0,
 		XtNshadowWidth, 0,
 		XtNhighlightThickness, 0,
@@ -1525,10 +2328,24 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 		XtNbackground, white,
 		NULL);
 
+	/* Prevent default MenuButton BtnDown grab from blocking click-and-hover switching */
+	XtOverrideTranslations(btn, XtParseTranslationTable(
+		"<EnterWindow>: highlight()\n"
+		"<LeaveWindow>: reset()\n"));
+
 	Widget shell = XtVaCreatePopupShell(menu_name,
 		simpleMenuWidgetClass, btn,
 		XtNborderWidth, 0,
 		NULL);
+
+	if (st && st->count < MAX_XR_MENUS) {
+		int idx = st->count++;
+		st->buttons[idx] = btn;
+		st->shells[idx] = shell;
+		XtAddEventHandler(btn, ButtonPressMask | EnterWindowMask, False, xr_menubtn_event_eh, st);
+		XtAddCallback(shell, XtNpopdownCallback, xr_menu_shell_popdown_cb, st);
+		XtAddEventHandler(shell, KeyPressMask, False, xr_menu_shell_key_eh, st);
+	}
 
 	if (out_shell)
 		*out_shell = shell;
@@ -1536,16 +2353,91 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 }
 
 /* =========================================================================
- * XRender Pixmap / Image Widget (replaces mwImageWidgetClass & MwLoadPixmap)
+ * XRender Pixmap / Image Widget (matches MwImage.c 50x50 default & scaling)
  * ========================================================================= */
+
+#define XR_IMAGE_DEFAULT_W 50
+#define XR_IMAGE_DEFAULT_H 50
 
 typedef struct {
 	Pixmap pm;
 	Pixmap mask;
-	unsigned int width;
-	unsigned int height;
+	unsigned int src_w;
+	unsigned int src_h;
+	Pixmap scaled_pm;
+	Pixmap scaled_mask;
+	unsigned int scaled_w;
+	unsigned int scaled_h;
 	GC gc;
 } xr_pixmap_state;
+
+static Pixmap xr_scale_pixmap_x11(Display *dpy, Pixmap src, unsigned int oldw, unsigned int oldh,
+	unsigned int neww, unsigned int newh, unsigned int depth) {
+	if (src == None || oldw == 0 || oldh == 0 || neww == 0 || newh == 0)
+		return None;
+
+	Window root = DefaultRootWindow(dpy);
+	Pixmap dst = XCreatePixmap(dpy, root, neww, newh, depth);
+	if (dst == None)
+		return None;
+
+	if (neww == oldw && newh == oldh) {
+		GC gc = XCreateGC(dpy, dst, 0, NULL);
+		XCopyArea(dpy, src, dst, gc, 0, 0, oldw, oldh, 0, 0);
+		XFreeGC(dpy, gc);
+		return dst;
+	}
+
+	XImage *im_in = XGetImage(dpy, src, 0, 0, oldw, oldh, AllPlanes, ZPixmap);
+	XImage *im_out = XGetImage(dpy, dst, 0, 0, neww, newh, AllPlanes, ZPixmap);
+	if (!im_in || !im_out) {
+		if (im_in) XDestroyImage(im_in);
+		if (im_out) XDestroyImage(im_out);
+		XFreePixmap(dpy, dst);
+		return None;
+	}
+
+	unsigned int x, y;
+	for (y = 0; y < newh; y++) {
+		unsigned int oy = (y * oldh) / newh;
+		for (x = 0; x < neww; x++) {
+			unsigned int ox = (x * oldw) / neww;
+			XPutPixel(im_out, (int)x, (int)y, XGetPixel(im_in, (int)ox, (int)oy));
+		}
+	}
+
+	GC gc = XCreateGC(dpy, dst, 0, NULL);
+	XPutImage(dpy, dst, gc, im_out, 0, 0, 0, 0, neww, newh);
+	XFreeGC(dpy, gc);
+	XDestroyImage(im_in);
+	XDestroyImage(im_out);
+	return dst;
+}
+
+static void xr_pixmap_rebuild_scaled(Widget w, xr_pixmap_state *st, unsigned int target_w, unsigned int target_h) {
+	Display *dpy = XtDisplay(w);
+	if (st->scaled_pm != None) {
+		XFreePixmap(dpy, st->scaled_pm);
+		st->scaled_pm = None;
+	}
+	if (st->scaled_mask != None) {
+		XFreePixmap(dpy, st->scaled_mask);
+		st->scaled_mask = None;
+	}
+	if (st->gc) {
+		XFreeGC(dpy, st->gc);
+		st->gc = NULL;
+	}
+
+	st->scaled_pm = xr_scale_pixmap_x11(dpy, st->pm, st->src_w, st->src_h,
+		target_w, target_h, w->core.depth);
+	if (st->mask != None) {
+		st->scaled_mask = xr_scale_pixmap_x11(dpy, st->mask, st->src_w, st->src_h,
+			target_w, target_h, 1);
+	}
+	st->scaled_w = target_w;
+	st->scaled_h = target_h;
+}
 
 static void xr_pixmap_expose(Widget w, XtPointer client, XtPointer call) {
 	xr_pixmap_state *st = (xr_pixmap_state *)client;
@@ -1553,17 +2445,46 @@ static void xr_pixmap_expose(Widget w, XtPointer client, XtPointer call) {
 	if (!st || st->pm == None || !XtIsRealized(w))
 		return;
 
+	Dimension cur_w = 0, cur_h = 0;
+	XtVaGetValues(w, XtNwidth, &cur_w, XtNheight, &cur_h, NULL);
+	if (cur_w == 0 || cur_h == 0)
+		return;
+
+	if (st->scaled_pm == None || st->scaled_w != cur_w || st->scaled_h != cur_h)
+		xr_pixmap_rebuild_scaled(w, st, cur_w, cur_h);
+	if (st->scaled_pm == None)
+		return;
+
 	Display *dpy = XtDisplay(w);
 	Window win = XtWindow(w);
 	if (!st->gc) {
 		st->gc = XCreateGC(dpy, win, 0, NULL);
-		if (st->mask != None) {
-			XSetClipMask(dpy, st->gc, st->mask);
+		if (st->scaled_mask != None) {
+			XSetClipMask(dpy, st->gc, st->scaled_mask);
 			XSetClipOrigin(dpy, st->gc, 0, 0);
 		}
 	}
 
-	XCopyArea(dpy, st->pm, win, st->gc, 0, 0, st->width, st->height, 0, 0);
+	XCopyArea(dpy, st->scaled_pm, win, st->gc, 0, 0, cur_w, cur_h, 0, 0);
+}
+
+static void xr_pixmap_resize(Widget w, XtPointer client, XtPointer call) {
+	xr_pixmap_state *st = (xr_pixmap_state *)client;
+	(void)call;
+	if (!st || !XtIsRealized(w))
+		return;
+
+	Display *dpy = XtDisplay(w);
+	if (st->scaled_pm != None) {
+		XFreePixmap(dpy, st->scaled_pm);
+		st->scaled_pm = None;
+	}
+	if (st->scaled_mask != None) {
+		XFreePixmap(dpy, st->scaled_mask);
+		st->scaled_mask = None;
+	}
+	st->scaled_w = 0;
+	st->scaled_h = 0;
 }
 
 static void xr_pixmap_destroy(Widget w, XtPointer client, XtPointer call) {
@@ -1574,6 +2495,8 @@ static void xr_pixmap_destroy(Widget w, XtPointer client, XtPointer call) {
 	Display *dpy = XtDisplayOfObject(w);
 	if (dpy) {
 		if (st->gc) XFreeGC(dpy, st->gc);
+		if (st->scaled_pm != None) XFreePixmap(dpy, st->scaled_pm);
+		if (st->scaled_mask != None) XFreePixmap(dpy, st->scaled_mask);
 		if (st->pm != None) XFreePixmap(dpy, st->pm);
 		if (st->mask != None) XFreePixmap(dpy, st->mask);
 	}
@@ -1604,18 +2527,32 @@ ats_wnd xr_create_pixmap_widget(ats_wnd on, const char *name, Pixmap pm, Pixmap 
 	}
 	st->pm = pm;
 	st->mask = mask;
-	st->width = width;
-	st->height = height;
+	st->src_w = width;
+	st->src_h = height;
+
+	Boolean in_tabs = False;
+	Widget p = on;
+	while (p) {
+		if (XtName(p) && strcmp(XtName(p), "tabPages") == 0) {
+			in_tabs = True;
+			break;
+		}
+		p = XtParent(p);
+	}
+
+	Dimension init_w = in_tabs ? XR_IMAGE_DEFAULT_W : (Dimension)width;
+	Dimension init_h = in_tabs ? XR_IMAGE_DEFAULT_H : (Dimension)height;
 
 	Widget w = XtVaCreateManagedWidget(name ? name : "Image",
 		xrCanvasWidgetClass, on,
-		XtNwidth, (Dimension)width,
-		XtNheight, (Dimension)height,
+		XtNwidth, init_w,
+		XtNheight, init_h,
 		XtNborderWidth, 0,
 		XtNdoubleBuffer, False,
 		NULL);
 
 	XtAddCallback(w, XtNexposeCallback, xr_pixmap_expose, st);
+	XtAddCallback(w, XtNresizeCallback, xr_pixmap_resize, st);
 	XtAddCallback(w, XtNdestroyCallback, xr_pixmap_destroy, st);
 	return w;
 }
@@ -1640,7 +2577,6 @@ Pixel xr_alloc_color(Widget w, const char *name) {
 
 	return BlackPixel(dpy, screen);
 }
-#include <X11/cursorfont.h>
 
 /* =========================================================================
  * Phase 4: Native X11 XDND & OffiX Drop Target + XDND Drag Source

@@ -40,7 +40,7 @@ static MwFmt myfmt = {"Courier", 150, 1, 0, 0, 0, "red", "yellow", 0,
 		MW_VADJ_CENTER, MW_HADJ_LEFT, 0};
 
 /* width height colours a z colour1 colour2 */
-static char *mygrad = "100 100 256 0 1 SpringGreen Chartreuse";
+static char *mygrad = "100 100 256 0 1 Blue Red";
 
 static void cb_drag(Widget w, XtPointer client_data, XtPointer call_data) {
 	DropPosition *where = (DropPosition *)call_data;
