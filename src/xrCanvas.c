@@ -223,7 +223,8 @@ XRenderFont *XrLoadBDFFont(Display *dpy, const char *bdf_path) {
 				int upload = (encoding >= 0 && encoding < 256);
 				int upload_w = (bbw > 0) ? bbw : 1;
 				int upload_h = (bbh > 0) ? bbh : 1;
-				size_t buf_size = (size_t)upload_w * (size_t)upload_h;
+				int stride = (upload_w + 3) & ~3; /* XRender requires 4-byte padded rows */
+				size_t buf_size = (size_t)stride * (size_t)upload_h;
 				uint8_t *alpha_buf = upload ? calloc(1, buf_size) : NULL;
 				int row, col;
 
@@ -239,7 +240,7 @@ XRenderFont *XrLoadBDFFont(Display *dpy, const char *bdf_path) {
 						int bit_idx = 3 - (col % 4);
 						int nib = (p[hex_idx] != '\0') ? HexNibble(p[hex_idx]) : 0;
 						if (nib < 0) nib = 0;
-						alpha_buf[row * upload_w + col] = (nib & (1 << bit_idx)) ? 0xFF : 0x00;
+						alpha_buf[row * stride + col] = (nib & (1 << bit_idx)) ? 0xFF : 0x00;
 					}
 				}
 

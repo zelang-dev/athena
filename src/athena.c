@@ -467,12 +467,12 @@ FORCEINLINE ats_wnd ats_ruler_set(ats_wnd on, int width, int height) {
 	return w;
 }
 
-FORCEINLINE ats_wnd ats_vslider_set(ats_wnd on, int width, int height) {
-	 return xr_create_slider(on, width, height, true, NULL, NULL);
+FORCEINLINE ats_wnd ats_vslider_set(ats_wnd on, int height, int thumb, _platform_cb cb, void *data) {
+	return xr_create_slider(on, thumb, height, true, cb, data);
  }
 
-FORCEINLINE ats_wnd ats_slider_set(ats_wnd on, int width, int height) {
-	 return xr_create_slider(on, width, height, false, NULL, NULL);
+FORCEINLINE ats_wnd ats_slider_set(ats_wnd on, int width, int thumb, _platform_cb cb, void *data) {
+	return xr_create_slider(on, width, thumb, false, cb, data);
  }
 
 FORCEINLINE ats_wnd ats_spinner_set(ats_wnd on, int min, int max, int step,
@@ -2003,7 +2003,9 @@ int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, in
 	menu->selected = none_selected;
 	menu->menu_id = menu_id;
 	menu->items = items;
-	snprintf(menu->menu_name, sizeof(menu->menu_name), "%smenu", name);
+	char clean_name[64];
+	xr_parse_mnemonic(name, clean_name, sizeof(clean_name), &(KeySym){NoSymbol}, &(int) { -1 });
+	snprintf(menu->menu_name, sizeof(menu->menu_name), "%smenu", clean_name);
 	Widget menubutton = xr_create_menubutton(ui->bar_info->hMenubar, _(name), menu->menu_name, &menu->hMenu);
 	if (menubutton && menu->hMenu) {
 		XtInstallAccelerators(ui->bar_info->hMenubar, menu->hMenu);
@@ -2054,7 +2056,17 @@ int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, in
 
 int ats_font_set(ats_t *ui, const char *font) {
 	ui->font = XLoadQueryFont(XtDisplayOfObject(ui->topLevel), font);
-	return ui->font != NULL;
+	if (ui->xr_font) {
+		ats_xrfont_free(ui->xr_font);
+		ui->xr_font = NULL;
+	}
+
+	ui->xr_font = ats_xrfont_load_named(ui->topLevel, font);
+	if (ui->xr_font) {
+		ats_xrfont_set_default(ui->xr_font);
+	}
+
+	return (ui->font != NULL || ui->xr_font != NULL);
 }
 
 int ats_menubar_set(ats_t *ui, int numof_menus) {
@@ -2102,14 +2114,19 @@ int ats_handler(ats_t *ui) {
 			case ConfigureNotify:
 				break;
 			case KeyPress:
-			case KeyRelease:
-				int m = ui->xev.xkey.state;
-				int k = XkbKeycodeToKeysym(ui->dpy, ui->xev.xkey.keycode, 0, 0);
-				ui->mod = (!!(m & ControlMask)) | (!!(m & ShiftMask) << 1)
-					| (!!(m & Mod1Mask) << 2) | (!!(m & Mod4Mask) << 3);
-				if ((ui->xev.type == KeyPress) && k && (ui->mod & 1))
-					_hotkey(ui, k);
-				break;
+			case KeyRelease: {
+					int m = ui->xev.xkey.state;
+					KeySym k = XkbKeycodeToKeysym(ui->dpy, ui->xev.xkey.keycode, 0, 0);
+					ui->mod = (!!(m & ControlMask)) | (!!(m & ShiftMask) << 1)
+						| (!!(m & Mod1Mask) << 2) | (!!(m & Mod4Mask) << 3);
+					if (ui->xev.type == KeyPress && k) {
+						if (ui->mod & 1)
+							_hotkey(ui, (int)k);
+						else if ((ui->mod & 4) && ui->bar_info && ui->bar_info->hMenubar)
+							xr_menubar_trigger_mnemonic(ui->bar_info->hMenubar, k);
+					}
+					break;
+				}
 			case ButtonPress:
 			case ButtonRelease:
 				ui->mouse = (ui->xev.type == ButtonPress);
@@ -2147,8 +2164,6 @@ int ats_handler(ats_t *ui) {
 				break;
 		}
 	}
-
-	return 0;
 }
 
 void ats_athena_set(ats_t *ui, char **xpm_icon, const char *title, int width, int height) {
@@ -2658,6 +2673,11 @@ void ats_close(ats_t *ui) {
 			ui->bar_info = NULL;
 		}
 
+		if (ui->xr_font) {
+			ats_xrfont_free(ui->xr_font);
+			ui->xr_font = NULL;
+		}
+
 		if (ui->icon_pixmap)
 			XFreePixmap(ui->dpy, ui->icon_pixmap);
 
@@ -2696,6 +2716,11 @@ void ats_close(ats_t *ui) {
 void ats_destroy(ats_t *ui) {
 	if (ui->av.video_set) {
 		ats_video_shutdown(&ui->av);
+	}
+
+	if (ui->xr_font) {
+		ats_xrfont_free(ui->xr_font);
+		ui->xr_font = NULL;
 	}
 
 	if (ui->icon_pixmap) {

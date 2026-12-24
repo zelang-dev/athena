@@ -87,6 +87,11 @@ static void cb_spinner(Widget w, XtPointer client_data, XtPointer call_data) {
 	printf("cb_spinner(%s) => %d\n", XtName(w), n);
 }
 
+static void cb_slider(Widget w, XtPointer client_data, XtPointer call_data) {
+	intptr_t n = (intptr_t)call_data;
+	printf("cb_slider(%s) => %d\n", XtName(w), n);
+}
+
 static void set_color(XColor *xcolor) {
 	XAllocColor(XtDisplay(color), DefaultColormap(XtDisplay(color),
 		DefaultScreen(XtDisplay(color))), xcolor);
@@ -178,9 +183,9 @@ int main(int argc, char **argv) {
 		};
 
 		menuitem_t items_two[] = {
-			{112, "Alert", cb_alert, "A", NULL},
+			{112, "Alert", cb_alert, "a", NULL},
 			{113, "Error", cb_error, "E", NULL},
-			{116, "Video", cb_video, "V", NULL},
+			{116, "Video", cb_video, "v", NULL},
 		};
 
 		menuitem_t items_three[] = {
@@ -190,9 +195,9 @@ int main(int argc, char **argv) {
 		};
 
 		if (!ats_font_set(&ui, helvetica)
-			|| !ats_menu_set(&ui, 0, items, 3, 1, "File")
-			|| !ats_menu_set(&ui, 1, items_two, 3, 2, "Misc")
-			|| !ats_menu_set(&ui, 2, items_three, 3, 3, "Help")) {
+			|| !ats_menu_set(&ui, 0, items, 3, 1, "&File")
+			|| !ats_menu_set(&ui, 1, items_two, 3, 2, "Mi&sc")
+			|| !ats_menu_set(&ui, 2, items_three, 3, 3, "Hel&p")) {
 			error = -2;
 		}
 
@@ -286,8 +291,8 @@ int main(int argc, char **argv) {
 			ats_animator_set(tabs, cast, mygrad);
 
 			box = ats_tabsbox_set("Sliders", tabs);
-			ats_slider_set(box, 100, 30);
-			ats_vslider_set(box, 100, 30);
+			ats_slider_set(box, 100, 30, cb_slider, NULL);
+			ats_vslider_set(box, 100, 30, cb_slider, NULL);
 
 			box = ats_tabsbox_set("Spinner", tabs);
 			ats_spinner_set(box, -100, 100, 10, 0, cb_spinner, NULL);

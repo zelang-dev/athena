@@ -47,6 +47,60 @@ ats_wnd ats_xrcanvas_set(ats_wnd on, int width, int height, _platform_cb expose_
 	return w;
 }
 
+static XRenderFont *xr_global_font = NULL;
+
+XRenderFont *ats_xrfont_default(void) {
+	return xr_global_font;
+}
+
+void ats_xrfont_set_default(ats_xrfont font) {
+	xr_global_font = font ? font->xf : NULL;
+}
+
+static const char *xr_map_bdf_name(const char *font_spec) {
+	if (!font_spec || !*font_spec) return "helvR12.bdf";
+	if (strstr(font_spec, ".bdf")) return font_spec;
+	if (strstr(font_spec, "helvetica") || strstr(font_spec, "helv")) {
+		if (strstr(font_spec, "bold") && strstr(font_spec, "-o-")) return "helvBO10.bdf";
+		if (strstr(font_spec, "bold")) return "helvB10.bdf";
+		if (strstr(font_spec, "-o-")) return "helvO10.bdf";
+		if (strstr(font_spec, "-10-")) return "helvR10.bdf";
+		return "helvR12.bdf";
+	}
+	if (strstr(font_spec, "times") || strstr(font_spec, "tim")) {
+		if (strstr(font_spec, "bold")) return "timB08.bdf";
+		if (strstr(font_spec, "-o-") || strstr(font_spec, "-i-")) return "timI08.bdf";
+		return "timR08.bdf";
+	}
+	if (strstr(font_spec, "tahoma")) return "tahoma-9.bdf";
+	if (strstr(font_spec, "lucida")) return "helvR10.bdf";
+	return "helvR12.bdf";
+}
+
+ats_xrfont ats_xrfont_load_named(ats_wnd on, const char *font_spec) {
+	if (!on) return NULL;
+	const char *bdf = xr_map_bdf_name(font_spec);
+	char path[1024];
+	const char *dirs[] = {
+		ATHENA_DATA,
+		"../share",
+		"./share",
+		NULL
+	};
+	int i;
+	for (i = 0; dirs[i] != NULL; i++) {
+		if (!dirs[i] || !*dirs[i]) continue;
+		if (strstr(bdf, ".bdf") && strchr(bdf, '/'))
+			snprintf(path, sizeof(path), "%s", bdf);
+		else
+			snprintf(path, sizeof(path), "%s/fonts/%s", dirs[i], bdf);
+		ats_xrfont xf = ats_xrfont_load(on, path);
+		if (xf)
+			return xf;
+	}
+	return NULL;
+}
+
 ats_xrfont ats_xrfont_load(ats_wnd on, const char *bdf_path) {
 	if (!on || !bdf_path) return NULL;
 	XRenderFont *xf = XrLoadBDFFont(XtDisplayOfObject(on), bdf_path);
@@ -715,8 +769,12 @@ static int xr_tab_calc_width(Widget btn, const char *title) {
 	if (btn && len > 0) {
 		XRenderDrawContext *ctx = XRenderCanvasGetContext(btn);
 		if (ctx) {
-			if (!ctx->font)
+			XRenderFont *df = ats_xrfont_default();
+			if (df)
+				ctx->font = df;
+			else if (!ctx->font)
 				ctx->font = &((XRenderCanvasWidget)btn)->canvas.builtin_font;
+
 			if (ctx->font)
 				text_w = XrTextWidth(ctx, title, len);
 		}
@@ -1096,7 +1154,10 @@ static void xr_tab_btn_expose(Widget w, XtPointer client, XtPointer call) {
 
 	/* 4. Center label horizontally and vertically, truncating with "..." if needed */
 	if (*title) {
-		if (!ctx->font)
+		XRenderFont *df = ats_xrfont_default();
+		if (df)
+			ctx->font = df;
+		else if (!ctx->font)
 			ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
 
 		char disp_buf[256];
@@ -1460,16 +1521,53 @@ typedef struct {
 	Widget list;
 	char **items;
 	int count;
+	int highlight_idx;
 	bool open;
 	_platform_cb handler;
 	void *cb_data;
 } xr_combo_state;
 
+static void xr_combo_focus_field(xr_combo_state *st) {
+	if (!st || !st->field) return;
+	Widget shell = st->field;
+	while (shell && !XtIsShell(shell))
+		shell = XtParent(shell);
+	if (shell)
+		XtSetKeyboardFocus(shell, st->field);
+	if (XtIsRealized(st->field))
+		XSetInputFocus(XtDisplay(st->field), XtWindow(st->field), RevertToParent, CurrentTime);
+}
+
 static void xr_combo_close_popup(xr_combo_state *st) {
 	if (!st || !st->popup || !st->open) return;
 	st->open = false;
+	XtUngrabKeyboard(st->popup, CurrentTime);
 	XtUngrabPointer(st->popup, CurrentTime);
 	XtPopdown(st->popup);
+	xr_combo_focus_field(st);
+}
+
+static void xr_combo_highlight_index(xr_combo_state *st, int idx) {
+	if (!st || !st->list || st->count <= 0) return;
+	if (idx < 0) idx = 0;
+	if (idx >= st->count) idx = st->count - 1;
+	st->highlight_idx = idx;
+	XawListHighlight(st->list, idx);
+
+	/* Keep highlighted row visible inside the Viewport */
+	Widget vp = XtParent(st->list);
+	if (vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		Dimension list_h = 0, vp_h = 0;
+		XtVaGetValues(st->list, XtNheight, &list_h, NULL);
+		XtVaGetValues(vp, XtNheight, &vp_h, NULL);
+		if (list_h > vp_h && st->count > 0) {
+			int item_h = (int)list_h / st->count;
+			int target_y = idx * item_h - ((int)vp_h - item_h) / 2;
+			if (target_y < 0) target_y = 0;
+			if (target_y > (int)list_h - (int)vp_h) target_y = (int)list_h - (int)vp_h;
+			XawViewportSetCoordinates(vp, 0, (Position)target_y);
+		}
+	}
 }
 
 static void xr_combo_list_select(Widget w, XtPointer client, XtPointer call) {
@@ -1477,6 +1575,9 @@ static void xr_combo_list_select(Widget w, XtPointer client, XtPointer call) {
 	XawListReturnStruct *ret = (XawListReturnStruct *)call;
 	(void)w;
 	if (!st || !ret) return;
+
+	if (ret->list_index >= 0 && ret->list_index < st->count)
+		st->highlight_idx = ret->list_index;
 
 	xr_combo_close_popup(st);
 	if (ret->string) {
@@ -1486,10 +1587,38 @@ static void xr_combo_list_select(Widget w, XtPointer client, XtPointer call) {
 	}
 }
 
+static void xr_combo_wheel_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_combo_state *st = (xr_combo_state *)client;
+	(void)w;
+	if (!st || !ev || ev->type != ButtonPress) return;
+	if (ev->xbutton.button != Button4 && ev->xbutton.button != Button5) return;
+
+	if (st->list && st->count > 0) {
+		int step = (ev->xbutton.button == Button4) ? -1 : 1;
+		int next = st->highlight_idx + step;
+		if (next < 0) next = 0;
+		if (next >= st->count) next = st->count - 1;
+		xr_combo_highlight_index(st, next);
+	}
+	if (cont) *cont = False;
+}
+
 static void xr_combo_popup_btn_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
 	xr_combo_state *st = (xr_combo_state *)client;
-	(void)cont;
 	if (!st || !st->open || ev->type != ButtonPress) return;
+
+	/* Mouse wheel scrolling inside open Combo popup (Button4 = Up, Button5 = Down) */
+	if (ev->xbutton.button == Button4 || ev->xbutton.button == Button5) {
+		if (st->list && st->count > 0) {
+			int step = (ev->xbutton.button == Button4) ? -1 : 1;
+			int next = st->highlight_idx + step;
+			if (next < 0) next = 0;
+			if (next >= st->count) next = st->count - 1;
+			xr_combo_highlight_index(st, next);
+		}
+		if (cont) *cont = False;
+		return;
+	}
 
 	/* Check if click happened outside the popup window */
 	int rx = ev->xbutton.x_root;
@@ -1507,20 +1636,52 @@ static void xr_combo_popup_btn_eh(Widget w, XtPointer client, XEvent *ev, Boolea
 	}
 }
 
+static bool xr_combo_handle_nav_key(xr_combo_state *st, KeySym ks) {
+	if (!st || !st->open || !st->list || st->count <= 0) return false;
+
+	if (ks == XK_Down || ks == XK_KP_Down) {
+		int next = (st->highlight_idx < 0) ? 0 : (st->highlight_idx + 1) % st->count;
+		xr_combo_highlight_index(st, next);
+		return true;
+	}
+	if (ks == XK_Up || ks == XK_KP_Up) {
+		int prev = (st->highlight_idx <= 0) ? (st->count - 1) : (st->highlight_idx - 1);
+		xr_combo_highlight_index(st, prev);
+		return true;
+	}
+	if (ks == XK_Return || ks == XK_KP_Enter) {
+		if (st->highlight_idx >= 0 && st->highlight_idx < st->count &&
+			st->items && st->items[st->highlight_idx]) {
+			XawListReturnStruct ret;
+			ret.string = st->items[st->highlight_idx];
+			ret.list_index = st->highlight_idx;
+			xr_combo_list_select(st->list, st, &ret);
+		} else {
+			xr_combo_close_popup(st);
+		}
+		return true;
+	}
+	if (ks == XK_Escape) {
+		xr_combo_close_popup(st);
+		return true;
+	}
+	return false;
+}
+
 static void xr_combo_popup_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
 	xr_combo_state *st = (xr_combo_state *)client;
-	(void)w; (void)cont;
-	if (!st || !st->open || ev->type != KeyPress) return;
-	if (XLookupKeysym(&ev->xkey, 0) == XK_Escape) {
-		xr_combo_close_popup(st);
-		if (cont) *cont = False;
-	}
+	(void)w;
+	if (!st || !st->open || !ev || ev->type != KeyPress) return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	if (xr_combo_handle_nav_key(st, ks) && cont)
+		*cont = False;
 }
 
 static void xr_combo_field_activate(Widget w, XtPointer client, XtPointer call) {
 	xr_combo_state *st = (xr_combo_state *)client;
 	(void)w; (void)call;
-	if (!st || !st->field) return;
+	if (!st || !st->field || st->open) return;
 	String str = TextFieldGetString(st->field);
 	if (st->handler)
 		st->handler(st->container, st->cb_data, (XtPointer)(str ? str : ""));
@@ -1531,6 +1692,8 @@ static void xr_combo_toggle_popup(Widget w, XtPointer client, XtPointer call) {
 	xr_combo_state *st = (xr_combo_state *)client;
 	(void)w; (void)call;
 	if (!st || !st->popup || st->count <= 0) return;
+
+	xr_combo_focus_field(st);
 
 	if (st->open) {
 		xr_combo_close_popup(st);
@@ -1547,21 +1710,57 @@ static void xr_combo_toggle_popup(Widget w, XtPointer client, XtPointer call) {
 	XtVaSetValues(st->popup, XtNx, rx, XtNy, ry, XtNwidth, cw > 80 ? cw : 120, NULL);
 	XtPopup(st->popup, XtGrabExclusive);
 	XtGrabPointer(st->popup, True, ButtonPressMask, GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+	/* Grab keyboard with owner_events=False so all keystrokes go directly to st->popup */
+	XtGrabKeyboard(st->popup, False, GrabModeAsync, GrabModeAsync, CurrentTime);
 	st->open = true;
+
+	int i, match = 0;
+	String cur_txt = TextFieldGetString(st->field);
+	if (cur_txt && *cur_txt && st->items) {
+		for (i = 0; i < st->count; i++) {
+			if (st->items[i] && strcmp(st->items[i], cur_txt) == 0) {
+				match = i;
+				break;
+			}
+		}
+	}
+	XtFree(cur_txt);
+	xr_combo_highlight_index(st, match);
 }
 
-static void xr_combo_field_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+static void xr_combo_field_input_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
 	xr_combo_state *st = (xr_combo_state *)client;
 	(void)w;
-	if (!st || !ev || ev->type != KeyPress) return;
+	if (!st || !ev) return;
+
+	if (ev->type == ButtonPress) {
+		if (ev->xbutton.button == Button4 || ev->xbutton.button == Button5) {
+			if (!st->open && st->popup && st->count > 0) {
+				xr_combo_toggle_popup(st->drop_btn, st, NULL);
+			} else if (st->open) {
+				xr_combo_wheel_eh(w, client, ev, cont);
+			}
+			if (cont) *cont = False;
+			return;
+		}
+		/* Focus this combo's TextField when clicked so Down arrow opens THIS combo */
+		if (ev->xbutton.button == Button1) {
+			xr_combo_focus_field(st);
+			return;
+		}
+	}
+
+	if (ev->type != KeyPress) return;
 
 	KeySym ks = XLookupKeysym(&ev->xkey, 0);
-	if ((ks == XK_Down || ks == XK_KP_Down) && !st->open && st->popup && st->count > 0) {
+	if (st->open) {
+		if (xr_combo_handle_nav_key(st, ks) && cont)
+			*cont = False;
+		return;
+	}
+
+	if ((ks == XK_Down || ks == XK_KP_Down) && st->popup && st->count > 0) {
 		xr_combo_toggle_popup(st->drop_btn, st, NULL);
-		if (st->list && XtIsRealized(st->list)) {
-			XtSetKeyboardFocus(st->popup, st->list);
-			XSetInputFocus(XtDisplay(st->list), XtWindow(st->list), RevertToParent, CurrentTime);
-		}
 		if (cont) *cont = False;
 	}
 }
@@ -1572,6 +1771,7 @@ ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 	if (!st) return NULL;
 	st->items = data;
 	st->count = datasize;
+	st->highlight_idx = (data && datasize > 0) ? 0 : -1;
 	st->handler = handler;
 	st->cb_data = cb_data;
 
@@ -1597,7 +1797,7 @@ ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 	TextFieldAutoFocus(st->field);
 	ats_clipboard_bind(st->field);
 	XtAddCallback(st->field, XtNactivateCallback, xr_combo_field_activate, st);
-	XtAddEventHandler(st->field, KeyPressMask, False, xr_combo_field_key_eh, st);
+	XtAddEventHandler(st->field, ButtonPressMask | KeyPressMask, False, xr_combo_field_input_eh, st);
 
 	st->drop_btn = XtVaCreateManagedWidget("comboBtn", xrCanvasWidgetClass, st->container,
 		XtNlabel, "v",
@@ -1610,6 +1810,7 @@ ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 		NULL);
 
 	XtAddCallback(st->drop_btn, XtNcallback, xr_combo_toggle_popup, st);
+	XtAddEventHandler(st->drop_btn, ButtonPressMask, False, xr_combo_field_input_eh, st);
 	XtAddCallback(st->container, XtNdestroyCallback, xr_free_state_cb, st);
 
 	if (data && datasize > 0) {
@@ -1626,6 +1827,8 @@ ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 			XtNdefaultColumns, 1,
 			XtNforceColumns, True,
 			NULL);
+		XtAddEventHandler(vp, ButtonPressMask, False, xr_combo_wheel_eh, st);
+		XtAddEventHandler(st->list, ButtonPressMask, False, xr_combo_wheel_eh, st);
 		XtAddCallback(st->list, XtNcallback, xr_combo_list_select, st);
 	}
 
@@ -1700,6 +1903,10 @@ static void xr_checkradio_expose(Widget w, XtPointer client, XtPointer call) {
 			XrSetColorRGBA(ctx, 255, 255, 255, 255);
 		else
 			XrSetColorRGBA(ctx, 15, 23, 42, 255);
+
+		XRenderFont *df = ats_xrfont_default();
+		if (df)
+			ctx->font = df;
 		XrDrawText(ctx, ind_x + ind_sz + 7, ty, label, (int)strlen(label));
 	}
 }
@@ -1915,8 +2122,13 @@ static void xr_ruler_expose(Widget w, XtPointer client, XtPointer call) {
 	char num[24];
 
 	XRenderDrawContext *ctx = XRenderCanvasGetContext(w);
-	if (ctx && !ctx->font)
-		ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
+	if (ctx && !ctx->font) {
+		XRenderFont *df = ats_xrfont_default();
+		if (df)
+			ctx->font = df;
+		else
+			ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
+	}
 
 	for (val = start_val; val <= end_val; val += 5) {
 		int m100 = xr_pos_mod(val, 100);
@@ -2150,19 +2362,58 @@ ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 #define MAX_XR_MENUS 24
 
 typedef struct {
+	Widget top_shell;
 	Widget parent_grid;
 	Widget menubox;
 	Widget sep_line;
 	Widget buttons[MAX_XR_MENUS];
 	Widget shells[MAX_XR_MENUS];
+	KeySym mnemonics[MAX_XR_MENUS];
+	int mnemonic_pos[MAX_XR_MENUS]; /* -1 if none */
 	int count;
 	int open_idx;
 	int hover_idx;
 	bool is_activated;
 } xr_menubar_state;
 
+static void xr_parse_mnemonic(const char *raw, char *clean, size_t clean_sz,
+	KeySym *out_ks, int *out_pos) {
+	size_t ri = 0, wi = 0;
+	*out_ks = NoSymbol;
+	*out_pos = -1;
+	if (!raw) {
+		if (clean_sz > 0) clean[0] = '\0';
+		return;
+	}
+	while (raw[ri] && wi + 1 < clean_sz) {
+		if (raw[ri] == '&') {
+			if (raw[ri + 1] == '&') {
+				clean[wi++] = '&';
+				ri += 2;
+				continue;
+			}
+			if (raw[ri + 1] != '\0') {
+				char ch = raw[ri + 1];
+				if (*out_pos < 0) {
+					char ks_buf[2] = {(char)tolower((unsigned char)ch), '\0'};
+					*out_pos = (int)wi;
+					*out_ks = XStringToKeysym(ks_buf);
+				}
+				clean[wi++] = ch;
+				ri += 2;
+				continue;
+			}
+		}
+		clean[wi++] = raw[ri++];
+	}
+	clean[wi] = '\0';
+}
+
+static void xr_menubar_alt_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont);
 static void xr_menubar_free_cb(Widget w, XtPointer client, XtPointer call) {
-	(void)w; (void)call;
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)call;
+	XtRemoveEventHandler(st->top_shell, KeyPressMask, False, xr_menubar_alt_key_eh, st);
 	free(client);
 }
 
@@ -2221,16 +2472,27 @@ static void xr_menubtn_expose(Widget w, XtPointer client, XtPointer call) {
 		ats_xr_roundrect(w, 1, 1, (double)width - 2.0, (double)height - 2.0, 4.0, 0xCBD5E1FF, false);
 	}
 
-	/* 3. Centered menu label */
+	/* 3. Centered menu label + mnemonic underline */
 	if (label && *label) {
-		if (!ctx->font)
+		XRenderFont *df = ats_xrfont_default();
+		if (df)
+			ctx->font = df;
+		else if (!ctx->font)
 			ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
+
 		int len = (int)strlen(label);
 		int tw = XrTextWidth(ctx, label, len);
 		int tx = ((int)width - tw) / 2;
 		int ty = ((int)height + ctx->font->ascent - ctx->font->descent) / 2;
 		XrSetColorRGBA(ctx, 15, 23, 42, 255);
 		XrDrawText(ctx, tx, ty, label, len);
+		if (st->mnemonic_pos[idx] >= 0 && st->mnemonic_pos[idx] < len) {
+			int m_pos = st->mnemonic_pos[idx];
+			int pre_w = (m_pos > 0) ? XrTextWidth(ctx, label, m_pos) : 0;
+			int char_w = XrTextWidth(ctx, label + m_pos, 1);
+			if (char_w < 4) char_w = 4;
+			XrFillRect(ctx, tx + pre_w, ty + 2, (unsigned int)char_w, 1);
+		}
 	}
 }
 
@@ -2435,6 +2697,33 @@ static xr_menubar_state *xr_menubar_get_state(Widget menubar) {
 	return NULL;
 }
 
+static void xr_menubar_alt_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)w;
+	if (!st || !ev || ev->type != KeyPress || st->count <= 0)
+		return;
+
+	/* Mod1Mask is Alt on X11; ignore if Ctrl is also held */
+	if (!(ev->xkey.state & Mod1Mask) || (ev->xkey.state & ControlMask))
+		return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	if (ks >= XK_A && ks <= XK_Z)
+		ks = (KeySym)(ks - XK_A + XK_a);
+
+	int i;
+	for (i = 0; i < st->count; i++) {
+		if (st->mnemonics[i] != NoSymbol && st->mnemonics[i] == ks) {
+			if (st->is_activated && st->open_idx == i)
+				xr_menubar_close_all(st);
+			else
+				xr_menubar_popup_menu(st, i);
+			if (cont) *cont = False;
+			return;
+		}
+	}
+}
+
 ats_wnd xr_create_menubar(ats_wnd parent) {
 	XawSimpleMenuAddGlobalActions(XtWidgetToApplicationContext(parent));
 
@@ -2469,6 +2758,14 @@ ats_wnd xr_create_menubar(ats_wnd parent) {
 
 	st->menubox = bar;
 	XtAddCallback(bar, XtNdestroyCallback, xr_menubar_free_cb, st);
+	Widget top = parent;
+	while (top && XtParent(top))
+		top = XtParent(top);
+
+	st->top_shell = top;
+	if (top)
+		XtAddEventHandler(top, KeyPressMask, False, xr_menubar_alt_key_eh, st);
+
 	return bar;
 }
 
@@ -2476,13 +2773,27 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 	Pixel white = xr_alloc_color(menubar, "#FFFFFF");
 	xr_menubar_state *st = xr_menubar_get_state(menubar);
 
-	int len = label ? (int)strlen(label) : 0;
-	int btn_w = len * 8 + 16;
+	char clean_label[128];
+	KeySym mnemonic_ks = NoSymbol;
+	int mnemonic_idx = -1;
+	xr_parse_mnemonic(label, clean_label, sizeof(clean_label), &mnemonic_ks, &mnemonic_idx);
+
+	int len = (int)strlen(clean_label);
+	int text_w = len * 8;
+	XRenderFont *df = ats_xrfont_default();
+	if (df && len > 0) {
+		int i, sum = 0;
+		for (i = 0; i < len; i++)
+			sum += df->advances[(unsigned char)clean_label[i]];
+		if (sum > 0)
+			text_w = sum;
+	}
+	int btn_w = text_w + 16;
 	if (btn_w < 38) btn_w = 38;
 
 	Widget btn = XtVaCreateManagedWidget("menubutton",
 		xrCanvasWidgetClass, menubar,
-		XtNlabel, label ? label : "",
+		XtNlabel, clean_label,
 		XtNwidth, btn_w,
 		XtNheight, 23,
 		XtNborderWidth, 0,
@@ -2500,6 +2811,8 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 		int idx = st->count++;
 		st->buttons[idx] = btn;
 		st->shells[idx] = shell;
+		st->mnemonics[idx] = mnemonic_ks;
+		st->mnemonic_pos[idx] = mnemonic_idx;
 		XtAddEventHandler(btn, ButtonPressMask | EnterWindowMask | LeaveWindowMask,
 			False, xr_menubtn_event_eh, st);
 		XtAddCallback(shell, XtNpopdownCallback, xr_menu_shell_popdown_cb, st);
@@ -2510,6 +2823,25 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 	if (out_shell)
 		*out_shell = shell;
 	return btn;
+}
+
+bool xr_menubar_trigger_mnemonic(Widget menubar, KeySym ks) {
+	xr_menubar_state *st = xr_menubar_get_state(menubar);
+	if (!st || st->count <= 0) return false;
+	if (ks >= XK_A && ks <= XK_Z)
+		ks = (KeySym)(ks - XK_A + XK_a);
+
+	int i;
+	for (i = 0; i < st->count; i++) {
+		if (st->mnemonics[i] != NoSymbol && st->mnemonics[i] == ks) {
+			if (st->is_activated && st->open_idx == i)
+				xr_menubar_close_all(st);
+			else
+				xr_menubar_popup_menu(st, i);
+			return true;
+		}
+	}
+	return false;
 }
 
 /* =========================================================================

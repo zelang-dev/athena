@@ -328,6 +328,10 @@ enum {
 };
 
 typedef __attribute__((noreturn)) void (*_noreturn_cb)(char *);
+typedef struct ats_info_s ats_t;
+
+/* Opaque XRender font handle (keeps XRender/GlyphSet private to src/) */
+typedef struct _ats_xrfont *ats_xrfont;
 
 /*
  * - `XawtextRead` read only
@@ -367,8 +371,6 @@ typedef struct Forms_s {
 	ats_form index;
 } Form;
 typedef Form ats_fill;
-
-typedef struct ats_info_s ats_t;
 
 // Playback State Tracking
 typedef enum { STATE_PLAYING, STATE_PAUSED, STATE_STOPPED } PlayState;
@@ -622,6 +624,7 @@ struct ats_info_s {
 	XVisualInfo *vi;
 	XImage *img;
 	XFontStruct *font_button;
+	ats_xrfont xr_font;
 	void (*closer)(void);
 	char **use_icon, layout[32];
 	ats_video_info av;
@@ -660,8 +663,8 @@ C_API int ats_dialog(ats_t *ui, const char *title, Form *fill, int numFields, at
 C_API int ats_dialog_box(ats_t *ui, const char *title, Form *fill, int numFields, ats_form_cb verify);
 C_API ats_wnd ats_richtext_set(ats_wnd on, int width, int height);
 C_API ats_wnd ats_ruler_set(ats_wnd on, int width, int height);
-C_API ats_wnd ats_slider_set(ats_wnd on, int width, int height);
-C_API ats_wnd ats_vslider_set(ats_wnd on, int width, int height);
+C_API ats_wnd ats_slider_set(ats_wnd on, int width, int thumb, _platform_cb cb, void *data);
+C_API ats_wnd ats_vslider_set(ats_wnd on, int height, int thumb, _platform_cb cb, void *data);
 C_API ats_wnd ats_animator_set(ats_wnd on, MwAniObject *cast, const char *gradient);
 C_API ats_wnd ats_spinner_set(ats_wnd on, int min, int max, int step,
 	int initial_value, _platform_cb handler, void *data);
@@ -977,14 +980,14 @@ C_API void qjs_exit(void);
 C_API bow_t bow_alloc(void);
 C_API void bow_free(bow_t web);
 
-/* Opaque XRender font handle (keeps XRender/GlyphSet private to src/) */
-typedef struct _ats_xrfont *ats_xrfont;
-
 /* Bridge wrappers for custom drawing & BDF fonts */
 C_API ats_wnd ats_xrcanvas_set(ats_wnd on, int width, int height, _platform_cb expose_cb, void *data);
 C_API ats_xrfont ats_xrfont_load(ats_wnd on, const char *bdf_path);
 C_API void ats_xrfont_set(ats_wnd canvas, ats_xrfont font);
 C_API void ats_xrfont_free(ats_xrfont font);
+C_API XRenderFont *ats_xrfont_default(void);
+C_API void ats_xrfont_set_default(ats_xrfont font);
+C_API ats_xrfont ats_xrfont_load_named(ats_wnd on, const char *font_spec);
 
 /* Immediate-mode vector/text helpers callable inside an expose callback */
 C_API void ats_xr_clear(ats_wnd canvas, int x, int y, int w, int h);
