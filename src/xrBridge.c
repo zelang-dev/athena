@@ -1914,6 +1914,10 @@ static void xr_ruler_expose(Widget w, XtPointer client, XtPointer call) {
 	int val, end_val = (-off) + (int)width + 10;
 	char num[24];
 
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(w);
+	if (ctx && !ctx->font)
+		ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
+
 	for (val = start_val; val <= end_val; val += 5) {
 		int m100 = xr_pos_mod(val, 100);
 		bool is_major = (m100 == 0);
@@ -1925,19 +1929,22 @@ static void xr_ruler_expose(Widget w, XtPointer client, XtPointer call) {
 			continue;
 
 		int x = val + off;
-		if (x < 0 || x >= (int)width) continue;
+		if (x < -30 || x >= (int)width + 30) continue;
 
 		int tick_h = is_major ? h_major : (is_half ? h_half : (is_quarter ? h_quarter : h_tenth));
-		ats_xr_rect(w, x, height - tick_h, 1, tick_h, 0x334155FF, true);
+		if (x >= 0 && x < (int)width)
+			ats_xr_rect(w, x, height - tick_h, 1, tick_h, 0x334155FF, true);
 
 		if (is_major) {
 			int whole = xr_floor_div(val, 100);
 			snprintf(num, sizeof(num), "%d", whole);
-			ats_xr_text(w, x + 3, label_y, num, 0x0F172AFF);
+			int tw = ctx ? XrTextWidth(ctx, num, (int)strlen(num)) : (int)strlen(num) * 8;
+			ats_xr_text(w, x - tw / 2, label_y, num, 0x0F172AFF);
 		} else if (is_half) {
 			double half_val = (double)val / 100.0;
 			snprintf(num, sizeof(num), "%.1f", half_val);
-			ats_xr_text(w, x + 3, label_y, num, 0x475569FF);
+			int tw = ctx ? XrTextWidth(ctx, num, (int)strlen(num)) : (int)strlen(num) * 8;
+			ats_xr_text(w, x - tw / 2, label_y, num, 0x475569FF);
 		}
 	}
 }
@@ -2137,17 +2144,21 @@ ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 }
 
 /* =========================================================================
- * XRender Menu Bar Buttons + Xaw95 SimpleMenu Popups (Separator + Hover Switch)
+ * XRender Menu Bar Buttons + Xaw95 SimpleMenu Popups (Mowitz-style Grab + Full-Width Separator)
  * ========================================================================= */
 
 #define MAX_XR_MENUS 24
 
 typedef struct {
+	Widget parent_grid;
 	Widget menubox;
+	Widget sep_line;
 	Widget buttons[MAX_XR_MENUS];
 	Widget shells[MAX_XR_MENUS];
 	int count;
 	int open_idx;
+	int hover_idx;
+	bool is_activated;
 } xr_menubar_state;
 
 static void xr_menubar_free_cb(Widget w, XtPointer client, XtPointer call) {
@@ -2155,29 +2166,100 @@ static void xr_menubar_free_cb(Widget w, XtPointer client, XtPointer call) {
 	free(client);
 }
 
-static void xr_menubar_draw_separator(Widget w) {
-	if (!w || !XtIsRealized(w)) return;
-	Display *dpy = XtDisplay(w);
-	Window win = XtWindow(w);
+static void xr_menubar_sep_expose(Widget w, XtPointer client, XtPointer call) {
+	(void)client; (void)call;
 	Dimension width = 0, height = 0;
 	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
-	if (width == 0 || height == 0) return;
-
-	GC gc = XCreateGC(dpy, win, 0, NULL);
-	XSetForeground(dpy, gc, xr_alloc_color(w, "#CBD5E1"));
-	XDrawLine(dpy, win, gc, 0, (int)height - 1, (int)width - 1, (int)height - 1);
-	XFreeGC(dpy, gc);
+	if (width > 0 && height > 0)
+		ats_xr_rect(w, 0, 0, (int)width, (int)height, 0xCBD5E1FF, true);
 }
 
-static void xr_menubar_expose_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
-	(void)client; (void)cont;
-	if (!ev) return;
-	if (ev->type == Expose || ev->type == ConfigureNotify || ev->type == MapNotify)
-		xr_menubar_draw_separator(w);
+static void xr_menubar_redraw_buttons(xr_menubar_state *st) {
+	if (!st) return;
+	int i;
+	for (i = 0; i < st->count; i++) {
+		if (st->buttons[i] && XtIsRealized(st->buttons[i]))
+			XRenderCanvasRedraw(st->buttons[i]);
+	}
+}
+
+static void xr_menubtn_expose(Widget w, XtPointer client, XtPointer call) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)call;
+	if (!st) return;
+
+	int i, idx = -1;
+	for (i = 0; i < st->count; i++) {
+		if (st->buttons[i] == w) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx < 0) return;
+
+	Dimension width = 0, height = 0;
+	String label = NULL;
+	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, XtNlabel, &label, NULL);
+	if (width <= 0 || height <= 0) return;
+
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(w);
+	if (!ctx) return;
+
+	bool is_open = (st->open_idx == idx);
+	bool is_hover = (st->hover_idx == idx);
+
+	/* 1. Clear button background to white */
+	XrSetColorRGBA(ctx, 255, 255, 255, 255);
+	XrClear(ctx, 0, 0, width, height);
+
+	/* 2. Hover or Active rounded highlight fill + crisp outline */
+	if (is_open) {
+		ats_xr_roundrect(w, 1, 1, (double)width - 2.0, (double)height - 2.0, 4.0, 0xDBEAFEFF, true);
+		ats_xr_roundrect(w, 1, 1, (double)width - 2.0, (double)height - 2.0, 4.0, 0x93C5FDFF, false);
+	} else if (is_hover) {
+		ats_xr_roundrect(w, 1, 1, (double)width - 2.0, (double)height - 2.0, 4.0, 0xE2E8F0FF, true);
+		ats_xr_roundrect(w, 1, 1, (double)width - 2.0, (double)height - 2.0, 4.0, 0xCBD5E1FF, false);
+	}
+
+	/* 3. Centered menu label */
+	if (label && *label) {
+		if (!ctx->font)
+			ctx->font = &((XRenderCanvasWidget)w)->canvas.builtin_font;
+		int len = (int)strlen(label);
+		int tw = XrTextWidth(ctx, label, len);
+		int tx = ((int)width - tw) / 2;
+		int ty = ((int)height + ctx->font->ascent - ctx->font->descent) / 2;
+		XrSetColorRGBA(ctx, 15, 23, 42, 255);
+		XrDrawText(ctx, tx, ty, label, len);
+	}
+}
+
+static void xr_menubar_close_all(xr_menubar_state *st) {
+	if (!st) return;
+	int prev = st->open_idx;
+	st->open_idx = -1;
+	st->is_activated = false;
+	if (prev >= 0 && prev < st->count && st->shells[prev]) {
+		XtUngrabPointer(st->shells[prev], CurrentTime);
+		XtPopdown(st->shells[prev]);
+		xr_menubar_redraw_buttons(st);
+	}
 }
 
 static void xr_menubar_popup_menu(xr_menubar_state *st, int idx) {
 	if (!st || idx < 0 || idx >= st->count) return;
+	if (st->open_idx == idx) return;
+
+	int prev_idx = st->open_idx;
+	st->open_idx = idx;
+	st->is_activated = true;
+
+	if (prev_idx >= 0 && prev_idx < st->count && st->shells[prev_idx]) {
+		XtUngrabPointer(st->shells[prev_idx], CurrentTime);
+		XtPopdown(st->shells[prev_idx]);
+		xr_menubar_redraw_buttons(st);
+	}
+
 	Widget btn = st->buttons[idx];
 	Widget shell = st->shells[idx];
 	if (!btn || !shell) return;
@@ -2199,9 +2281,13 @@ static void xr_menubar_popup_menu(xr_menubar_state *st, int idx) {
 	if (menu_y + menu_h > scr_h) menu_y = scr_h - menu_h;
 	if (menu_y < 0) menu_y = 0;
 
-	st->open_idx = idx;
 	XtVaSetValues(shell, XtNx, (Position)menu_x, XtNy, (Position)menu_y, NULL);
-	XtPopupSpringLoaded(shell);
+	/* Match Mowitz MwMenu.c: XtPopup(XtGrabNone) + owner_events=True pointer grab so
+	 * EnterNotify/MotionNotify continue to reach sibling menu bar buttons during hover */
+	XtPopup(shell, XtGrabNone);
+	XtGrabPointer(shell, True,
+		ButtonPressMask | ButtonReleaseMask | EnterWindowMask | LeaveWindowMask | PointerMotionMask,
+		GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
 }
 
 static void xr_menu_shell_popdown_cb(Widget w, XtPointer client, XtPointer call) {
@@ -2211,7 +2297,10 @@ static void xr_menu_shell_popdown_cb(Widget w, XtPointer client, XtPointer call)
 	int i;
 	for (i = 0; i < st->count; i++) {
 		if (st->shells[i] == w && st->open_idx == i) {
+			XtUngrabPointer(w, CurrentTime);
 			st->open_idx = -1;
+			st->is_activated = false;
+			xr_menubar_redraw_buttons(st);
 			break;
 		}
 	}
@@ -2232,21 +2321,103 @@ static void xr_menubtn_event_eh(Widget w, XtPointer client, XEvent *ev, Boolean 
 	if (idx < 0) return;
 
 	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
-		if (st->open_idx == idx) {
-			XtPopdown(st->shells[idx]);
-			st->open_idx = -1;
+		if (st->is_activated && st->open_idx == idx) {
+			xr_menubar_close_all(st);
 		} else {
-			if (st->open_idx >= 0 && st->open_idx < st->count && st->shells[st->open_idx])
-				XtPopdown(st->shells[st->open_idx]);
 			xr_menubar_popup_menu(st, idx);
 		}
 		if (cont) *cont = False;
 	} else if (ev->type == EnterNotify) {
-		/* Switch menus automatically on hover whenever another menu is already open */
-		if (st->open_idx >= 0 && st->open_idx != idx) {
-			if (st->open_idx < st->count && st->shells[st->open_idx])
-				XtPopdown(st->shells[st->open_idx]);
+		st->hover_idx = idx;
+		if (st->is_activated && st->open_idx != idx) {
 			xr_menubar_popup_menu(st, idx);
+		} else {
+			xr_menubar_redraw_buttons(st);
+		}
+	} else if (ev->type == LeaveNotify) {
+		if (st->hover_idx == idx) {
+			st->hover_idx = -1;
+			xr_menubar_redraw_buttons(st);
+		}
+	}
+}
+
+static void xr_menu_shell_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)w;
+	if (!st || !ev || ev->type != KeyPress || st->open_idx < 0)
+		return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	if (ks == XK_Escape) {
+		xr_menubar_close_all(st);
+		if (cont) *cont = False;
+		return;
+	}
+	if (st->count <= 1) return;
+
+	int dir = 0;
+	if (ks == XK_Right || ks == XK_KP_Right)
+		dir = 1;
+	else if (ks == XK_Left || ks == XK_KP_Left)
+		dir = -1;
+	else
+		return;
+
+	int next_idx = (st->open_idx + dir + st->count) % st->count;
+	xr_menubar_popup_menu(st, next_idx);
+	if (cont) *cont = False;
+}
+
+static void xr_menu_shell_grab_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	(void)cont;
+	if (!st || st->open_idx < 0 || !ev) return;
+
+	if (ev->type == ButtonPress) {
+		int rx = ev->xbutton.x_root;
+		int ry = ev->xbutton.y_root;
+
+		/* Click on a menu bar button toggles/switches */
+		int i;
+		for (i = 0; i < st->count; i++) {
+			if (!st->buttons[i] || !XtIsRealized(st->buttons[i])) continue;
+			Position bx = 0, by = 0;
+			XtTranslateCoords(st->buttons[i], 0, 0, &bx, &by);
+			if (rx >= (int)bx && rx < (int)bx + (int)st->buttons[i]->core.width &&
+				ry >= (int)by && ry < (int)by + (int)st->buttons[i]->core.height) {
+				if (i == st->open_idx)
+					xr_menubar_close_all(st);
+				else
+					xr_menubar_popup_menu(st, i);
+				if (cont) *cont = False;
+				return;
+			}
+		}
+
+		/* Click outside the active SimpleMenu shell dismisses the menu */
+		Position sx = 0, sy = 0;
+		XtTranslateCoords(w, 0, 0, &sx, &sy);
+		int sw = (int)w->core.width + 2 * (int)w->core.border_width;
+		int sh = (int)w->core.height + 2 * (int)w->core.border_width;
+		if (rx < (int)sx || rx >= (int)sx + sw || ry < (int)sy || ry >= (int)sy + sh) {
+			xr_menubar_close_all(st);
+			if (cont) *cont = False;
+		}
+	} else if (ev->type == MotionNotify && st->is_activated) {
+		int rx = ev->xmotion.x_root;
+		int ry = ev->xmotion.y_root;
+		int i;
+		for (i = 0; i < st->count; i++) {
+			if (i == st->open_idx || !st->buttons[i] || !XtIsRealized(st->buttons[i]))
+				continue;
+			Position bx = 0, by = 0;
+			XtTranslateCoords(st->buttons[i], 0, 0, &bx, &by);
+			if (rx >= (int)bx && rx < (int)bx + (int)st->buttons[i]->core.width &&
+				ry >= (int)by && ry < (int)by + (int)st->buttons[i]->core.height) {
+				xr_menubar_popup_menu(st, i);
+				break;
+			}
 		}
 	}
 }
@@ -2264,49 +2435,39 @@ static xr_menubar_state *xr_menubar_get_state(Widget menubar) {
 	return NULL;
 }
 
-static void xr_menu_shell_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
-	xr_menubar_state *st = (xr_menubar_state *)client;
-	(void)w;
-	if (!st || !ev || ev->type != KeyPress || st->count <= 1 || st->open_idx < 0)
-		return;
-
-	KeySym ks = XLookupKeysym(&ev->xkey, 0);
-	int dir = 0;
-	if (ks == XK_Right || ks == XK_KP_Right)
-		dir = 1;
-	else if (ks == XK_Left || ks == XK_KP_Left)
-		dir = -1;
-	else
-		return;
-
-	int next_idx = (st->open_idx + dir + st->count) % st->count;
-	if (st->shells[st->open_idx])
-		XtPopdown(st->shells[st->open_idx]);
-	xr_menubar_popup_menu(st, next_idx);
-
-	if (cont)
-		*cont = False;
-}
-
 ats_wnd xr_create_menubar(ats_wnd parent) {
 	XawSimpleMenuAddGlobalActions(XtWidgetToApplicationContext(parent));
 
 	xr_menubar_state *st = calloc(1, sizeof(xr_menubar_state));
 	if (!st) return NULL;
 	st->open_idx = -1;
+	st->hover_idx = -1;
+	st->parent_grid = parent;
+
+	/* Split the 26px menu row into a 25px button strip (row 0) + 1px full-width separator (row 1) */
+	XtVaSetValues(parent, XtNyLayout, "25 1", NULL);
 
 	Widget bar = XtVaCreateManagedWidget("menubox",
 		boxWidgetClass, parent,
+		XtNgridy, 0,
 		XtNborder, 0,
 		XtNborderWidth, 0,
-		XtNheight, 26,
+		XtNheight, 25,
 		XtNbackground, xr_alloc_color(parent, "#FFFFFF"),
 		XtNhSpace, 0,
 		XtNvSpace, 1,
 		NULL);
 
+	st->sep_line = XtVaCreateManagedWidget("menubarSep",
+		xrCanvasWidgetClass, parent,
+		XtNgridy, 1,
+		XtNheight, 1,
+		XtNborderWidth, 0,
+		XtNdoubleBuffer, False,
+		NULL);
+	XtAddCallback(st->sep_line, XtNexposeCallback, xr_menubar_sep_expose, st);
+
 	st->menubox = bar;
-	XtAddEventHandler(bar, ExposureMask | StructureNotifyMask, False, xr_menubar_expose_eh, st);
 	XtAddCallback(bar, XtNdestroyCallback, xr_menubar_free_cb, st);
 	return bar;
 }
@@ -2315,23 +2476,20 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 	Pixel white = xr_alloc_color(menubar, "#FFFFFF");
 	xr_menubar_state *st = xr_menubar_get_state(menubar);
 
+	int len = label ? (int)strlen(label) : 0;
+	int btn_w = len * 8 + 16;
+	if (btn_w < 38) btn_w = 38;
+
 	Widget btn = XtVaCreateManagedWidget("menubutton",
-		menuButtonWidgetClass, menubar,
+		xrCanvasWidgetClass, menubar,
 		XtNlabel, label ? label : "",
-		XtNmenuName, menu_name,
+		XtNwidth, btn_w,
 		XtNheight, 23,
-		XtNinternalWidth, 6,
 		XtNborderWidth, 0,
-		XtNshadowWidth, 0,
 		XtNhighlightThickness, 0,
-		XtNborderColor, white,
 		XtNbackground, white,
 		NULL);
-
-	/* Prevent default MenuButton BtnDown grab from blocking click-and-hover switching */
-	XtOverrideTranslations(btn, XtParseTranslationTable(
-		"<EnterWindow>: highlight()\n"
-		"<LeaveWindow>: reset()\n"));
+	XtAddCallback(btn, XtNexposeCallback, xr_menubtn_expose, st);
 
 	Widget shell = XtVaCreatePopupShell(menu_name,
 		simpleMenuWidgetClass, btn,
@@ -2342,9 +2500,11 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 		int idx = st->count++;
 		st->buttons[idx] = btn;
 		st->shells[idx] = shell;
-		XtAddEventHandler(btn, ButtonPressMask | EnterWindowMask, False, xr_menubtn_event_eh, st);
+		XtAddEventHandler(btn, ButtonPressMask | EnterWindowMask | LeaveWindowMask,
+			False, xr_menubtn_event_eh, st);
 		XtAddCallback(shell, XtNpopdownCallback, xr_menu_shell_popdown_cb, st);
 		XtAddEventHandler(shell, KeyPressMask, False, xr_menu_shell_key_eh, st);
+		XtAddEventHandler(shell, ButtonPressMask | PointerMotionMask, False, xr_menu_shell_grab_eh, st);
 	}
 
 	if (out_shell)

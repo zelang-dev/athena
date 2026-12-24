@@ -2021,8 +2021,8 @@ int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, in
 						XtNlabel, _(alphaKey),
 						XtNborderWidth, 0,
 						XtNfont, (ui->font == NULL ? main_athena_info->font : ui->font),
-						XtNbackground, 0xf0f0f0,
-						XtNforeground, 0x724F37,
+						XtNbackground, xr_alloc_color(menu->hMenu, "#DBEAFE"),
+						XtNforeground, xr_alloc_color(menu->hMenu, "#0F172A"),
 						NULL);
 					snprintf(alpha, sizeof(alpha),
 						"<Ctrl>%s:	hotkey(%s)\n", items[r].alphaKey, items[r].item_name);
@@ -2034,8 +2034,8 @@ int ats_menu_set(ats_t *ui, int num_menu, menuitem_t *items, int numof_items, in
 						XtNlabel, _(items[r].item_name),
 						XtNborderWidth, 0,
 						XtNfont, (ui->font == NULL ? main_athena_info->font : ui->font),
-						XtNbackground, 0xf0f0f0,
-						XtNforeground, 0x724F37,
+						XtNbackground, xr_alloc_color(menu->hMenu, "#DBEAFE"),
+						XtNforeground, xr_alloc_color(menu->hMenu, "#0F172A"),
 						NULL);
 				}
 				items[r].index = menubutton;
