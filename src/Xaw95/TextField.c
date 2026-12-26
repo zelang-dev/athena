@@ -120,10 +120,19 @@ static void Draw(TextFieldWidget w), DrawInsert(TextFieldWidget w), MassiveChang
 ClearHighlight(TextFieldWidget w), DrawHighlight(TextFieldWidget w), DrawCursor(TextFieldWidget w), EraseCursor(TextFieldWidget w);
 static Boolean PositionCursor(TextFieldWidget w), MassiveCursorAdjust(TextFieldWidget w);
 static void TabFocus(Widget aw, XEvent *event, String *params, Cardinal *num_params);
+
 static void Nothing(Widget aw, XEvent *event, String *params, Cardinal *num_params), Activate(Widget aw, XEvent *event, String *params, Cardinal *num_params), InsertChar(Widget aw, XEvent *event, String *params, Cardinal *num_params), ForwardChar(Widget aw, XEvent *event, String *params, Cardinal *num_params), BackwardChar(Widget aw, XEvent *event, String *params, Cardinal *num_params),
 DeleteNext(Widget aw, XEvent *event, String *params, Cardinal *num_params), DeletePrev(Widget aw, XEvent *event, String *params, Cardinal *num_params), SelectStart(Widget aw, XEvent *event, String *params, Cardinal *num_params), ExtendStart(Widget aw, XEvent *event, String *params, Cardinal *num_params), ExtendAdjust(Widget aw, XEvent *event, String *params, Cardinal *num_params),
 ExtendEnd(Widget aw, XEvent *event, String *params, Cardinal *num_params), InsertSelection(Widget aw, XEvent *event, String *params, Cardinal *num_params);
-static void TfFocusIn(Widget aw, XEvent *event, String *params, Cardinal *num_params), TfFocusOut(Widget aw, XEvent *event, String *params, Cardinal *num_params), HomeChar(Widget aw, XEvent *event, String *params, Cardinal *num_params), EndChar(Widget aw, XEvent *event, String *params, Cardinal *num_params);
+
+static void TfFocusIn(Widget aw, XEvent *event, String *params, Cardinal *num_params),
+TfFocusOut(Widget aw, XEvent *event, String *params, Cardinal *num_params),
+HomeChar(Widget aw, XEvent *event, String *params, Cardinal *num_params),
+EndChar(Widget aw, XEvent *event, String *params, Cardinal *num_params),
+ScrollWheel(Widget aw, XEvent *event, String *params, Cardinal *num_params);
+static void TabFocus(Widget aw, XEvent *event, String *params, Cardinal *num_params);
+static void PrevTabFocus(Widget aw, XEvent *event, String *params, Cardinal *num_params);
+static Boolean TfAcceptFocus(Widget w, Time *time);
 
 static char defaultTranslations[] =
 "<Key>Right:	forward-char()\n\
@@ -141,6 +150,7 @@ static char defaultTranslations[] =
  <Key>Delete:	delete-next-char()\n\
  <Key>BackSpace:	delete-previous-char()\n\
  <Key>Return:	activate()\n\
+ Shift<Key>Tab:	prev_field()\n\
  :<Key>Tab:		next_field()\n\
  <Key>:		insert-char()\n\
  Shift<Btn1Down>:	extend-start()\n\
@@ -151,8 +161,10 @@ static char defaultTranslations[] =
  <Btn3Down>:	extend-start()\n\
  <Btn3Motion>:	extend-adjust()\n\
  <Btn3Up>:	extend-end()\n\
- <EnterWindow>:	focus-in() enter-window()\n\
- <LeaveWindow>:	focus-out() leave-window()\n\
+ <Btn4Down>:	scroll-wheel(Left)\n\
+ <Btn5Down>:	scroll-wheel(Right)\n\
+ <EnterWindow>:	enter-window()\n\
+ <LeaveWindow>:	leave-window()\n\
  <FocusIn>:	focus-in()\n\
  <FocusOut>:	focus-out()";
 
@@ -176,6 +188,8 @@ static XtActionsRec actions[] =
   {"focus-in", TfFocusIn},
   {"focus-out", TfFocusOut},
   {"next_field", TabFocus},
+  {"prev_field", PrevTabFocus},
+  {"scroll-wheel", ScrollWheel},
 };
 
 TextFieldClassRec textfieldClassRec =
@@ -207,7 +221,7 @@ TextFieldClassRec textfieldClassRec =
 		/* set_values_hook       */ NULL,
 		/* set_values_almost     */ XtInheritSetValuesAlmost,
 		/* get_values_hook       */ NULL,
-		/* accept_focus          */ XawAcceptFocus,
+		/* accept_focus          */ TfAcceptFocus,
 		/* version               */ XtVersion,
 		/* callback_private      */ NULL,
 		/* tm_table              */ defaultTranslations,
@@ -271,6 +285,18 @@ InitializeGC(TextFieldWidget w) {
 		(int)dots[0]);
 
 	w->text.YOffset = TopMargin(w) + FontAscent(w->text.font);
+
+	{
+		XColor exact, screen_def;
+		XGCValues fgcv;
+		fgcv.line_width = 1;
+		fgcv.line_style = LineSolid;
+		if (XAllocNamedColor(XtDisplay(w), w->core.colormap, "#3884F4", &screen_def, &exact))
+			fgcv.foreground = screen_def.pixel;
+		else
+			fgcv.foreground = w->text.foreground_pixel;
+		w->text.focusGC = XtGetGC((Widget)w, GCLineWidth | GCLineStyle | GCForeground, &fgcv);
+	}
 }
 
 static void ClipGC(TextFieldWidget w) {
@@ -365,6 +391,7 @@ static void Initialize(Widget treq, Widget tnew, ArgList args, Cardinal *num) {
 static void Destroy(TextFieldWidget w) {
 	XtReleaseGC((Widget)w, w->text.drawGC);
 	XtReleaseGC((Widget)w, w->text.highlightGC);
+	XtReleaseGC((Widget)w, w->text.focusGC);
 	if (w->text.SelectionText)
 		XtFree(w->text.SelectionText);
 	XtFree(w->text.Text);
@@ -377,6 +404,13 @@ static void Redisplay(Widget aw, XExposeEvent *event, Region region) {
 		return;
 
 	Draw(w);
+	if (XtIsRealized(aw) && w->core.width > 2 && w->core.height > 2) {
+		GC border_gc = (w->text.DisplayCursor && w->text.focusGC) ? w->text.focusGC : w->text.eraseGC;
+		if (border_gc) {
+			XDrawRectangle(XtDisplay(aw), XtWindow(aw), border_gc,
+				0, 0, (unsigned int)(w->core.width - 1), (unsigned int)(w->core.height - 1));
+		}
+	}
 }
 
 static Boolean SetValues(Widget current, Widget request, Widget reply,
@@ -595,9 +629,20 @@ Nothing(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 
 static void TabFocus(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 	TextFieldWidget w = (TextFieldWidget)aw;
+	Time tm = (event && event->type == KeyPress) ? event->xkey.time : CurrentTime;
+	(void)params; (void)num_params;
 
-	if (w->text.tabCallback)
+	if (w->text.tabCallback) {
 		textfieldCallbacks(w, w->text.tabCallback, TF_TAB_FOCUS, event, w->text.Text);
+	} else {
+		XawFocusNext(aw, tm);
+	}
+}
+
+static void PrevTabFocus(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
+	Time tm = (event && event->type == KeyPress) ? event->xkey.time : CurrentTime;
+	(void)params; (void)num_params;
+	XawFocusPrevious(aw, tm);
 }
 
 /* ARGSUSED */
@@ -607,6 +652,12 @@ TfFocusIn(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 
 	if (w->text.focusCallback)
 		textfieldCallbacks(w, w->text.focusCallback, TF_FOCUS, event, w->text.Text);
+
+	if (XtIsRealized(aw) && w->core.width > 2 && w->core.height > 2 && w->text.focusGC) {
+		XDrawRectangle(XtDisplay(aw), XtWindow(aw), w->text.focusGC,
+			0, 0, (unsigned int)(w->core.width - 1), (unsigned int)(w->core.height - 1));
+	}
+
 }
 
 /* ARGSUSED */
@@ -623,6 +674,11 @@ TfFocusOut(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 		cbs.text = NULL;
 
 		XtCallCallbackList(aw, w->text.losingFocusCallback, &cbs);
+	}
+
+	if (XtIsRealized(aw) && w->core.width > 2 && w->core.height > 2 && w->text.eraseGC) {
+		XDrawRectangle(XtDisplay(aw), XtWindow(aw), w->text.eraseGC,
+			0, 0, (unsigned int)(w->core.width - 1), (unsigned int)(w->core.height - 1));
 	}
 }
 
@@ -732,6 +788,37 @@ EndChar(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 		EraseCursor(w);
 		if (PositionCursor(w))
 			DrawTextReposition(w);
+		DrawCursor(w);
+	}
+}
+
+/* ARGSUSED */
+static void
+ScrollWheel(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
+	TextFieldWidget w = (TextFieldWidget)aw;
+	int dir = -1;
+	int step = 24;
+	int min_offset, next_offset;
+	(void)event;
+
+	if (!w || w->text.TextWidth <= w->text.ViewWidth)
+		return;
+
+	if (*num_params >= 1 && params[0] &&
+		(params[0][0] == 'R' || params[0][0] == 'r' || params[0][0] == 'D' || params[0][0] == 'd'))
+		dir = 1;
+
+	min_offset = (int)w->text.ViewWidth - w->text.TextWidth;
+	next_offset = w->text.XOffset - (dir * step);
+	if (next_offset > 0)
+		next_offset = 0;
+	if (next_offset < min_offset)
+		next_offset = min_offset;
+
+	if (next_offset != w->text.XOffset) {
+		EraseCursor(w);
+		w->text.XOffset = next_offset;
+		DrawTextReposition(w);
 		DrawCursor(w);
 	}
 }
@@ -898,6 +985,14 @@ SelectStart(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 
 	if (!w->text.AllowSelection)
 		return;
+
+	{
+		Widget shell = aw;
+		while (shell && !XtIsShell(shell))
+			shell = XtParent(shell);
+		if (shell)
+			XtSetKeyboardFocus(shell, aw);
+	}
 
 	w->text.CursorPos = TextPixelToPos(w, event->xbutton.x);
 	w->text.HighlightPivotStart =
@@ -1552,6 +1647,23 @@ MassiveChangeDraw(TextFieldWidget w) {
 	MassiveCursorAdjust(w);
 	DrawAllText(w);
 	DrawCursor(w);
+}
+
+static Boolean TfAcceptFocus(Widget w, Time *time) {
+	if (!XtIsRealized(w) || !XtIsSensitive(w) || !XtIsManaged(w) || !w->core.visible)
+		return False;
+
+	XWindowAttributes xwa;
+	if (!XGetWindowAttributes(XtDisplay(w), XtWindow(w), &xwa) || xwa.map_state != IsViewable)
+		return False;
+
+	Widget shell = w;
+	while (shell && !XtIsShell(shell))
+		shell = XtParent(shell);
+	if (shell)
+		XtSetKeyboardFocus(shell, w);
+	XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, *time);
+	return True;
 }
 
 /*

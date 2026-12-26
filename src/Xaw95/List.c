@@ -44,6 +44,7 @@ in this Software without prior written authorization from the X Consortium.
 
 #include <X11/Xmu/Drawing.h>
 
+#include <Xaw95/Viewport.h>
 #include <Xaw95/XawInit.h>
 #include "TraversalP.h"
 #include "ListP.h"
@@ -64,8 +65,23 @@ I also added the freedoms member of the list widget part. */
  */
 
 static char defaultTranslations[] =
-  "<Btn1Down>:   Set()\n\
-   <Btn1Up>:     Notify()";
+  "<FocusIn>:      ListFocusIn()\n\
+   <FocusOut>:     ListFocusOut()\n\
+   <Btn1Down>:     Set()\n\
+   <Btn1Up>:       Notify()\n\
+   <Btn4Down>:     ScrollWheel(Up)\n\
+   <Btn5Down>:     ScrollWheel(Down)\n\
+   <Key>Up:        Navigate(Up)\n\
+   <Key>Down:      Navigate(Down)\n\
+   <Key>Left:      Navigate(Left)\n\
+   <Key>Right:     Navigate(Right)\n\
+   <Key>Home:      Navigate(Home)\n\
+   <Key>End:       Navigate(End)\n\
+   <Key>Return:    Activate()\n\
+   <Key>KP_Enter:  Activate()\n\
+   Shift<Key>Tab:  ListFocusPrev()\n\
+   <Key>Tab:       ListFocusNext()\n\
+   <Key>:          TypeAhead()";
 
 /****************************************************************
  *
@@ -120,13 +136,23 @@ static void Destroy();
 static Boolean Layout();
 static XtGeometryResult PreferredGeom();
 static Boolean SetValues();
-static void Notify(), Set(), Unset();
+static void Notify(), Set(), Unset(), ScrollWheel(), Navigate(), Activate(), TypeAhead(),
+ListFocusIn(), ListFocusOut(), ListFocusNext(), ListFocusPrev();
 
 static XtActionsRec actions[] = {
-      {"Notify",         Notify},
-      {"Set",            Set},
-      {"Unset",          Unset},
+	  {"Notify",         Notify},
+	  {"Set",            Set},
+	  {"Unset",          Unset},
+	  {"ScrollWheel",    ScrollWheel},
+	  {"Navigate",       Navigate},
+	  {"Activate",       Activate},
+	  {"TypeAhead",      TypeAhead},
+	  {"ListFocusIn",    ListFocusIn},
+	  {"ListFocusOut",   ListFocusOut},
+	  {"ListFocusNext",  ListFocusNext},
+	  {"ListFocusPrev",  ListFocusPrev},
 };
+
 
 ListClassRec listClassRec = {
   {
@@ -146,7 +172,7 @@ ListClassRec listClassRec = {
     /* num_resources	  	*/	XtNumber(resources),
     /* xrm_class	  	*/	NULLQUARK,
     /* compress_motion	  	*/	TRUE,
-    /* compress_exposure  	*/	FALSE,
+	/* compress_exposure  	*/	TRUE,
     /* compress_enterleave	*/	TRUE,
     /* visible_interest	  	*/	FALSE,
     /* destroy		  	*/	Destroy,
@@ -382,8 +408,8 @@ Cardinal *num_args;
 
     ResetList( new, WidthFree( lw ), HeightFree( lw ) );
 
-    lw->list.highlight = lw->list.is_highlighted = NO_HIGHLIGHT;
-
+	lw->list.highlight = lw->list.is_highlighted = NO_HIGHLIGHT;
+	lw->list.has_focus = False;
 } /* Initialize */
 
 /*	Function Name: CvtToItem
@@ -648,7 +674,24 @@ int item;
         XDrawString( XtDisplay( w ), XtWindow( w ),
 		  gc, x, str_y, str, strlen( str ) );
 
-    XSetClipMask( XtDisplay( w ), gc, None );
+	XSetClipMask(XtDisplay(w), gc, None);
+	if (lw->list.has_focus && item == lw->list.highlight && item != NO_HIGHLIGHT) {
+		int fx, fy;
+		if (lw->list.vertical_cols) {
+			fx = lw->list.col_width * (item / lw->list.nrows) + (int)lw->list.internal_width;
+			fy = lw->list.row_height * (item % lw->list.nrows) + (int)lw->list.internal_height;
+		} else {
+			fx = lw->list.col_width * (item % lw->list.ncols) + (int)lw->list.internal_width;
+			fy = lw->list.row_height * (item / lw->list.ncols) + (int)lw->list.internal_height;
+		}
+		XSetLineAttributes(XtDisplay(w), lw->list.revgc, 1, LineOnOffDash, CapButt, JoinMiter);
+		XSetDashes(XtDisplay(w), lw->list.revgc, 0, "\001\001", 2);
+		XDrawRectangle(XtDisplay(w), XtWindow(w), lw->list.revgc,
+			fx + 1, fy + 1,
+			(unsigned int)(lw->list.col_width - 3),
+			(unsigned int)(lw->list.row_height - 3));
+		XSetLineAttributes(XtDisplay(w), lw->list.revgc, 0, LineSolid, CapButt, JoinMiter);
+	}
 }
 
 
@@ -680,7 +723,18 @@ Region junk;
 
     for (item = ul_item; (item <= lr_item && item < lw->list.nitems) ; item++)
       if (ItemInRectangle(w, ul_item, lr_item, item))
-	PaintItemName(w, item);
+		  PaintItemName(w, item);
+
+	if (lw->list.has_focus && lw->list.highlight == NO_HIGHLIGHT && XtIsRealized(w) &&
+		lw->core.width > 3 && lw->core.height > 3) {
+		XSetLineAttributes(XtDisplay(w), lw->list.normgc, 1, LineOnOffDash, CapButt, JoinMiter);
+		XSetDashes(XtDisplay(w), lw->list.normgc, 0, "\001\001", 2);
+		XDrawRectangle(XtDisplay(w), XtWindow(w), lw->list.normgc,
+			1, 1,
+			(unsigned int)(lw->core.width - 3),
+			(unsigned int)(lw->core.height - 3));
+		XSetLineAttributes(XtDisplay(w), lw->list.normgc, 0, LineSolid, CapButt, JoinMiter);
+	}
 }
 
 
@@ -924,18 +978,329 @@ Cardinal *num_params;
 static void
 Set(w, event, params, num_params)
 Widget w;
-XEvent * event;
-String * params;
+XEvent *event;
+String *params;
 Cardinal *num_params;
 {
-  int item;
-  ListWidget lw = (ListWidget) w;
+	int item;
+	ListWidget lw = (ListWidget)w;
+	Widget shell = w;
 
-  if ( (CvtToItem(w, event->xbutton.x, event->xbutton.y, &item))
-      == OUT_OF_RANGE)
-    XawListUnhighlight(w);		        /* Unhighlight current item. */
-  else if ( lw->list.is_highlighted != item )   /* If this item is not */
-    XawListHighlight(w, item);	                /* highlighted then do it. */
+	while (shell && !XtIsShell(shell))
+		shell = XtParent(shell);
+	if (shell)
+		XtSetKeyboardFocus(shell, w);
+
+	if ((CvtToItem(w, event->xbutton.x, event->xbutton.y, &item))
+		== OUT_OF_RANGE)
+		XawListUnhighlight(w);		        /* Unhighlight current item. */
+	else if (lw->list.is_highlighted != item)   /* If this item is not */
+		XawListHighlight(w, item);	                /* highlighted then do it. */
+}
+
+/* ScrollWheel() - ACTION
+ *
+ * Scrolls enclosing Viewport by one row_height per wheel notch,
+ * or steps the highlighted item if List is not inside a Viewport. */
+
+/* ARGSUSED */
+static void
+ScrollWheel(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	ListWidget lw = (ListWidget)w;
+	Widget parent = XtParent(w);
+	int dir = -1;
+	int step = (lw->list.row_height > 0) ? lw->list.row_height : 20;
+
+	if (*num_params >= 1 && params[0] && strcmp(params[0], "Down") == 0)
+		dir = 1;
+
+	/* If inside a Viewport (direct child or inside Viewport's clip), scroll it */
+	while (parent != NULL) {
+		if (XtIsSubclass(parent, viewportWidgetClass)) {
+			Position cur_x = 0, cur_y = 0;
+			int next_y;
+			XtVaGetValues(w, XtNx, &cur_x, XtNy, &cur_y, NULL);
+			next_y = (int)(-cur_y) + dir * step;
+			if (next_y < 0) next_y = 0;
+			XawViewportSetCoordinates(parent, (Position)(-cur_x), (Position)next_y);
+			return;
+		}
+		parent = XtParent(parent);
+	}
+
+	/* Standalone List fallback: step highlight index */
+	if (lw->list.nitems > 0) {
+		int cur = (lw->list.highlight == NO_HIGHLIGHT) ? 0 : lw->list.highlight;
+		int next = cur + dir;
+		if (next < 0) next = 0;
+		if (next >= lw->list.nitems) next = lw->list.nitems - 1;
+		if (next != lw->list.highlight)
+			XawListHighlight(w, next);
+	}
+}
+/* ListEnsureVisible()
+ *
+ * Scrolls any enclosing Viewport so the given item row/column is visible. */
+
+static void
+ListEnsureVisible(w, item)
+Widget w;
+int item;
+{
+	ListWidget lw = (ListWidget)w;
+	Widget parent = XtParent(w);
+	int row, col, item_x, item_y;
+
+	if (item < 0 || item >= lw->list.nitems)
+		return;
+
+	while (parent != NULL) {
+		if (XtIsSubclass(parent, viewportWidgetClass)) {
+			Widget clip = XtNameToWidget(parent, "clip");
+			Dimension vp_w = 0, vp_h = 0;
+			Position cur_x = 0, cur_y = 0;
+			int next_x, next_y;
+
+			XtVaGetValues(clip ? clip : parent, XtNwidth, &vp_w, XtNheight, &vp_h, NULL);
+			XtVaGetValues(w, XtNx, &cur_x, XtNy, &cur_y, NULL);
+
+			if (lw->list.vertical_cols) {
+				col = item / lw->list.nrows;
+				row = item % lw->list.nrows;
+			} else {
+				col = item % lw->list.ncols;
+				row = item / lw->list.ncols;
+			}
+
+			item_x = lw->list.col_width * col + (int)lw->list.internal_width;
+			item_y = lw->list.row_height * row + (int)lw->list.internal_height;
+
+			next_x = (int)(-cur_x);
+			next_y = (int)(-cur_y);
+
+			if (item_y < next_y)
+				next_y = item_y;
+			else if (item_y + lw->list.row_height > next_y + (int)vp_h)
+				next_y = item_y + lw->list.row_height - (int)vp_h;
+
+			if (item_x < next_x)
+				next_x = item_x;
+			else if (item_x + lw->list.col_width > next_x + (int)vp_w)
+				next_x = item_x + lw->list.col_width - (int)vp_w;
+
+			if (next_x < 0) next_x = 0;
+			if (next_y < 0) next_y = 0;
+
+			XawViewportSetCoordinates(parent, (Position)next_x, (Position)next_y);
+			return;
+		}
+		parent = XtParent(parent);
+	}
+}
+
+/* Navigate() - ACTION
+ *
+ * Moves the highlighted selection using Up/Down/Left/Right/Home/End keys. */
+
+/* ARGSUSED */
+static void
+Navigate(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	ListWidget lw = (ListWidget)w;
+	int cur, next;
+	const char *dir = (*num_params >= 1 && params[0]) ? params[0] : "Down";
+
+	if (lw->list.nitems <= 0 || !XtIsSensitive(w))
+		return;
+
+	cur = lw->list.highlight;
+	if (cur == NO_HIGHLIGHT || cur < 0 || cur >= lw->list.nitems) {
+		next = (strcmp(dir, "End") == 0) ? (lw->list.nitems - 1) : 0;
+	} else if (strcmp(dir, "Home") == 0) {
+		next = 0;
+	} else if (strcmp(dir, "End") == 0) {
+		next = lw->list.nitems - 1;
+	} else if (strcmp(dir, "Up") == 0) {
+		next = cur - (lw->list.vertical_cols ? 1 : lw->list.ncols);
+		if (next < 0) next = 0;
+	} else if (strcmp(dir, "Down") == 0) {
+		next = cur + (lw->list.vertical_cols ? 1 : lw->list.ncols);
+		if (next >= lw->list.nitems) next = lw->list.nitems - 1;
+	} else if (strcmp(dir, "Left") == 0) {
+		next = cur - (lw->list.vertical_cols ? lw->list.nrows : 1);
+		if (next < 0) next = 0;
+	} else if (strcmp(dir, "Right") == 0) {
+		next = cur + (lw->list.vertical_cols ? lw->list.nrows : 1);
+		if (next >= lw->list.nitems) next = lw->list.nitems - 1;
+	} else {
+		next = cur;
+	}
+
+	if (next != lw->list.highlight)
+		XawListHighlight(w, next);
+	ListEnsureVisible(w, next);
+}
+
+/* Activate() - ACTION
+ *
+ * Triggers XtNcallback for the currently highlighted item on Return/KP_Enter. */
+
+/* ARGSUSED */
+static void
+Activate(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	ListWidget lw = (ListWidget)w;
+	int item = lw->list.highlight;
+	XawListReturnStruct ret_value;
+
+	if (!XtIsSensitive(w) || item == NO_HIGHLIGHT || item < 0 || item >= lw->list.nitems)
+		return;
+
+	if (lw->list.paste)
+		XStoreBytes(XtDisplay(w), lw->list.list[item], (int)strlen(lw->list.list[item]));
+
+	ret_value.string = lw->list.list[item];
+	ret_value.list_index = item;
+	XtCallCallbacks(w, XtNcallback, (XtPointer)&ret_value);
+}
+
+/* TypeAhead() - ACTION
+ *
+ * Jumps to the next item starting with the typed character (case-insensitive),
+ * cycling forward from the current highlight and wrapping around. */
+
+/* ARGSUSED */
+static void
+TypeAhead(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	ListWidget lw = (ListWidget)w;
+	char buf[8];
+	KeySym ks;
+	int len, start, i, idx;
+	unsigned char target;
+	(void)params;
+	(void)num_params;
+
+	if (!event || event->type != KeyPress || lw->list.nitems <= 0 || !XtIsSensitive(w))
+		return;
+
+	/* Ignore Ctrl/Alt shortcuts */
+	if (event->xkey.state & (ControlMask | Mod1Mask))
+		return;
+
+	len = XLookupString(&event->xkey, buf, sizeof(buf) - 1, &ks, NULL);
+	if (len != 1 || !isprint((unsigned char)buf[0]))
+		return;
+
+	target = (unsigned char)tolower((unsigned char)buf[0]);
+	start = (lw->list.highlight == NO_HIGHLIGHT || lw->list.highlight < 0 ||
+		lw->list.highlight >= lw->list.nitems)
+		? 0
+		: (lw->list.highlight + 1) % lw->list.nitems;
+
+	for (i = 0; i < lw->list.nitems; i++) {
+		idx = (start + i) % lw->list.nitems;
+		if (lw->list.list[idx] &&
+			(unsigned char)tolower((unsigned char)lw->list.list[idx][0]) == target) {
+			if (idx != lw->list.highlight)
+				XawListHighlight(w, idx);
+			ListEnsureVisible(w, idx);
+			return;
+		}
+	}
+}
+
+/* ListFocusIn() / ListFocusOut() - ACTIONS
+ *
+ * Tracks keyboard focus state and repaints the active item or outer focus ring. */
+
+/* ARGSUSED */
+static void
+ListFocusIn(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	ListWidget lw = (ListWidget)w;
+	(void)event; (void)params; (void)num_params;
+
+	if (!lw->list.has_focus) {
+		lw->list.has_focus = True;
+		if (lw->list.highlight == NO_HIGHLIGHT && lw->list.nitems > 0)
+			XawListHighlight(w, 0);
+		else if (XtIsRealized(w)) {
+			if (lw->list.highlight != NO_HIGHLIGHT)
+				PaintItemName(w, lw->list.highlight);
+			else
+				Redisplay(w, (XEvent *)NULL, (Region)NULL);
+		}
+	}
+}
+
+/* ARGSUSED */
+static void
+ListFocusOut(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	ListWidget lw = (ListWidget)w;
+	(void)event; (void)params; (void)num_params;
+
+	if (lw->list.has_focus) {
+		lw->list.has_focus = False;
+		if (XtIsRealized(w)) {
+			if (lw->list.highlight != NO_HIGHLIGHT)
+				PaintItemName(w, lw->list.highlight);
+			else
+				Redisplay(w, (XEvent *)NULL, (Region)NULL);
+		}
+	}
+}
+
+/* ARGSUSED */
+static void
+ListFocusNext(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	Time tm = (event && event->type == KeyPress) ? event->xkey.time : CurrentTime;
+	(void)params; (void)num_params;
+	XawFocusNext(w, tm);
+}
+
+/* ARGSUSED */
+static void
+ListFocusPrev(w, event, params, num_params)
+Widget w;
+XEvent *event;
+String *params;
+Cardinal *num_params;
+{
+	Time tm = (event && event->type == KeyPress) ? event->xkey.time : CurrentTime;
+	(void)params; (void)num_params;
+	XawFocusPrevious(w, tm);
 }
 
 /*

@@ -164,6 +164,13 @@ static void return_cb(Widget self, XtPointer client, XtPointer data) {
 	printf("changed: string = %s\n", ret->string);
 }
 
+static void list_widget_cb(Widget w, XtPointer client_data, XtPointer call_data) {
+	XawListReturnStruct *ret = (XawListReturnStruct *)call_data;
+	(void)client_data;
+	if (ret && ret->string)
+		printf("list_widget_cb(%s) => [%d] %s\n", XtName(w), ret->list_index, ret->string);
+}
+
 int main(int argc, char **argv) {
 	ats_wnd textfield;
 	ats_wnd yesNoFrames[3], yesFrame, noFrame;
@@ -298,6 +305,13 @@ int main(int argc, char **argv) {
 			ats_spinner_set(box, -100, 100, 10, 0, cb_spinner, NULL);
 			ats_spinner_set(box, -1000, 0, 20, 0, cb_spinner, NULL);
 			ats_spinner_set(box, 0, 1000, 5, 10, cb_spinner, NULL);
+
+			box = ats_tabsbox_set("Viewport/List", tabs);
+			ats_wnd vp_years = ats_viewportfull_set("vpYears", box, NULL, 40, 180, true, false, true);
+			ats_listfull_set("listYears", vp_years, years, ats_sizeof(years), 1, 6, 3, true, true, list_widget_cb, NULL);
+
+			ats_wnd vp_months = ats_viewportfull_set("vpMonths", box, vp_years, 140, 100, false, false, true);
+			ats_listfull_set("listMonths", vp_months, months, ats_sizeof(months), 2, 12, 4, true, true, list_widget_cb, NULL);
 
 			error = ats_handler(&ui);
 		}

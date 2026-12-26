@@ -2,6 +2,15 @@
 #include <X11/cursorfont.h>
 #include <X11/keysym.h>
 
+static void xr_draw_focus_ring(Widget w) {
+	if (!(XRenderCanvasGetStateFlags(w) & XRENDER_STATE_FOCUSED))
+		return;
+	Dimension width = 0, height = 0;
+	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
+	if (width > 2 && height > 2)
+		ats_xr_roundrect(w, 0.5, 0.5, (double)width - 1.0, (double)height - 1.0, 3.0, 0x3884F4E6, false);
+}
+
 #define MAX_GRAD_STOPS 16
 typedef struct {
 	int grad_w;
@@ -259,6 +268,8 @@ static void xr_slider_expose(Widget w, XtPointer client, XtPointer call) {
 		int thumb_y = pad + (track_h - fill_h) - 6;
 		ats_xr_roundrect(w, thumb_x, thumb_y, 14, 12, 4.0, 0x1E293BFF, true);
 	}
+
+	xr_draw_focus_ring(w);
 }
 
 static void xr_slider_update_pos(Widget w, xr_slider_state *st, int x, int y) {
@@ -289,11 +300,26 @@ static void xr_slider_input(Widget w, XtPointer client, XtPointer call) {
 	xr_slider_state *st = (xr_slider_state *)client;
 	XRenderCanvasCallbackStruct *cbs = (XRenderCanvasCallbackStruct *)call;
 	XEvent *ev = cbs ? cbs->event : NULL;
-	if (!ev) return;
+	if (!st || !ev) return;
 
-	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
-		st->dragging = true;
-		xr_slider_update_pos(w, st, ev->xbutton.x, ev->xbutton.y);
+	if (ev->type == ButtonPress) {
+		if (ev->xbutton.button == Button4 || ev->xbutton.button == Button5) {
+			double delta = (ev->xbutton.button == Button4) ? 0.05 : -0.05;
+			double v = st->value + delta;
+			if (v < 0.0) v = 0.0;
+			if (v > 1.0) v = 1.0;
+			if (v != st->value) {
+				st->value = v;
+				XRenderCanvasRedraw(w);
+				if (st->cb)
+					st->cb(w, st->cb_data, (XtPointer)(intptr_t)(st->value * 100.0));
+			}
+			return;
+		}
+		if (ev->xbutton.button == Button1) {
+			st->dragging = true;
+			xr_slider_update_pos(w, st, ev->xbutton.x, ev->xbutton.y);
+		}
 	} else if (ev->type == MotionNotify && st->dragging) {
 		xr_slider_update_pos(w, st, ev->xmotion.x, ev->xmotion.y);
 	} else if (ev->type == ButtonRelease && ev->xbutton.button == Button1) {
@@ -423,6 +449,7 @@ static void xr_spinner_btns_expose(Widget w, XtPointer client, XtPointer call) {
 		st->pressed_btn == -1 ? 0xCBD5E1FF : 0xE2E8F0FF, true);
 	ats_xr_rect(w, 0, half_h, (int)width, (int)height - half_h, 0x94A3B8FF, false);
 	ats_xr_text(w, 6, (int)height - 3, "-", 0x0F172AFF);
+	xr_draw_focus_ring(w);
 }
 
 static void xr_spinner_btns_input(Widget w, XtPointer client, XtPointer call) {
@@ -447,6 +474,15 @@ static void xr_spinner_btns_input(Widget w, XtPointer client, XtPointer call) {
 	} else if (ev->type == ButtonRelease && st->pressed_btn != 0) {
 		st->pressed_btn = 0;
 		XRenderCanvasRedraw(w);
+	} else if (ev->type == KeyPress) {
+		KeySym ks = XLookupKeysym(&ev->xkey, 0);
+		if (ks == XK_Up || ks == XK_KP_Up) {
+			xr_spinner_step(st, 1);
+		} else if (ks == XK_Down || ks == XK_KP_Down) {
+			xr_spinner_step(st, -1);
+		} else if (ks == XK_Return || ks == XK_KP_Enter) {
+			xr_spinner_commit_text(st, true);
+		}
 	}
 }
 
@@ -738,7 +774,7 @@ ats_wnd xr_create_animator(ats_wnd on, MwAniObject *cast, const char *gradient) 
 }
 
 /* --- Tabs & Tabbing (Multi-Row Wrapping + Managed Stacked Pages) --- */
-
+static void xr_tabs_select(xr_tabs_state *st, int idx);
 static void xr_tabs_destroy(Widget w, XtPointer client, XtPointer call) {
 	xr_tabs_state *st = (xr_tabs_state *)client;
 	(void)w; (void)call;
@@ -905,14 +941,17 @@ static void xr_tabs_ensure_visible(xr_tabs_state *st, int idx) {
 
 static void xr_tabs_wheel_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
 	xr_tabs_state *st = (xr_tabs_state *)client;
-	(void)w; (void)cont;
-	if (!st || ev->type != ButtonPress) return;
-	if (ev->xbutton.button == Button4) {
-		st->scroll_x -= 32;
-		xr_tabs_relayout_bar(st);
-	} else if (ev->xbutton.button == Button5) {
-		st->scroll_x += 32;
-		xr_tabs_relayout_bar(st);
+	(void)w;
+	if (!st || !ev || ev->type != ButtonPress || st->count <= 1) return;
+
+	if (ev->xbutton.button == Button4 || ev->xbutton.button == Button5) {
+		int dir = (ev->xbutton.button == Button4) ? -1 : 1;
+		int next = st->active_idx + dir;
+		if (next < 0) next = 0;
+		if (next >= st->count) next = st->count - 1;
+		if (next != st->active_idx)
+			xr_tabs_select(st, next);
+		if (cont) *cont = False;
 	}
 }
 
@@ -962,12 +1001,15 @@ static void xr_tabs_select(xr_tabs_state *st, int idx) {
 					Widget focus_w = xr_find_focusable_child(st->pages[i]);
 					if (!focus_w && XtIsSubclass(st->pages[i], xrCanvasWidgetClass))
 						focus_w = st->pages[i];
-					if (focus_w) {
-						XtSetKeyboardFocus(st->root_grid, focus_w);
+					Widget top = st->root_grid;
+					while (top && !XtIsShell(top))
+						top = XtParent(top);
+					if (focus_w && top) {
+						XtSetKeyboardFocus(top, focus_w);
 						if (XtIsRealized(focus_w))
 							XSetInputFocus(XtDisplay(focus_w), XtWindow(focus_w), RevertToParent, CurrentTime);
-					} else {
-						XtSetKeyboardFocus(st->root_grid, None);
+					} else if (top) {
+						XtSetKeyboardFocus(top, None);
 					}
 				} else {
 					XtUnmapWidget(st->pages[i]);
@@ -1215,6 +1257,7 @@ static Widget xr_tabs_add_button(xr_tabs_state *st, const char *title, int slot)
 
 	XtAddCallback(btn, XtNexposeCallback, xr_tab_btn_expose, st);
 	XtAddCallback(btn, XtNcallback, xr_tab_btn_cb, st);
+	XtAddEventHandler(btn, ButtonPressMask, False, xr_tabs_wheel_eh, st);
 
 	st->buttons[idx] = btn;
 	st->titles[idx] = strdup(title ? title : "");
@@ -1258,6 +1301,7 @@ ats_wnd xr_create_tabs(Widget parent, int row) {
 	XtAddEventHandler(st->root_grid, StructureNotifyMask, False, xr_tabs_resize_eh, st);
 	XtAddEventHandler(st->page_area, StructureNotifyMask, False, xr_tabs_resize_eh, st);
 	XtAddCallback(st->page_area, XtNdestroyCallback, xr_tabs_destroy, st);
+	XtAddEventHandler(st->tab_bar, ButtonPressMask, False, xr_tabs_wheel_eh, st);
 	return st->page_area;
 }
 
@@ -1300,6 +1344,7 @@ ats_wnd xr_create_tabstrip(ats_wnd on, _platform_cb select_cb, void *data) {
 		NULL);
 	XtAddEventHandler(st->tab_bar, StructureNotifyMask, False, xr_tabs_resize_eh, st);
 	XtAddCallback(st->tab_bar, XtNdestroyCallback, xr_tabs_destroy, st);
+	XtAddEventHandler(st->tab_bar, ButtonPressMask, False, xr_tabs_wheel_eh, st);
 	return st->tab_bar;
 }
 
@@ -1649,6 +1694,15 @@ static bool xr_combo_handle_nav_key(xr_combo_state *st, KeySym ks) {
 		xr_combo_highlight_index(st, prev);
 		return true;
 	}
+	if (ks == XK_Tab || ks == XK_ISO_Left_Tab) {
+		bool shift = (ks == XK_ISO_Left_Tab);
+		xr_combo_close_popup(st);
+		if (shift)
+			XawFocusPrevious(st->container, CurrentTime);
+		else
+			XawFocusNext(st->container, CurrentTime);
+		return true;
+	}
 	if (ks == XK_Return || ks == XK_KP_Enter) {
 		if (st->highlight_idx >= 0 && st->highlight_idx < st->count &&
 			st->items && st->items[st->highlight_idx]) {
@@ -1759,7 +1813,8 @@ static void xr_combo_field_input_eh(Widget w, XtPointer client, XEvent *ev, Bool
 		return;
 	}
 
-	if ((ks == XK_Down || ks == XK_KP_Down) && st->popup && st->count > 0) {
+	if ((ks == XK_Down || ks == XK_KP_Down || ks == XK_Up || ks == XK_KP_Up) &&
+		st->popup && st->count > 0) {
 		xr_combo_toggle_popup(st->drop_btn, st, NULL);
 		if (cont) *cont = False;
 	}
@@ -1810,7 +1865,7 @@ ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 		NULL);
 
 	XtAddCallback(st->drop_btn, XtNcallback, xr_combo_toggle_popup, st);
-	XtAddEventHandler(st->drop_btn, ButtonPressMask, False, xr_combo_field_input_eh, st);
+	XtAddEventHandler(st->drop_btn, ButtonPressMask | KeyPressMask, False, xr_combo_field_input_eh, st);
 	XtAddCallback(st->container, XtNdestroyCallback, xr_free_state_cb, st);
 
 	if (data && datasize > 0) {
@@ -1909,6 +1964,8 @@ static void xr_checkradio_expose(Widget w, XtPointer client, XtPointer call) {
 			ctx->font = df;
 		XrDrawText(ctx, ind_x + ind_sz + 7, ty, label, (int)strlen(label));
 	}
+
+	xr_draw_focus_ring(w);
 }
 
 ats_wnd xr_create_checkradio(ats_wnd on, const char *label, Widget radio_leader, bool is_radio) {
@@ -2159,6 +2216,9 @@ static void xr_ruler_expose(Widget w, XtPointer client, XtPointer call) {
 			ats_xr_text(w, x - tw / 2, label_y, num, 0x475569FF);
 		}
 	}
+
+	if (XRenderCanvasGetStateFlags(w) & XRENDER_STATE_FOCUSED)
+		ats_xr_rect(w, 1, height - 2, (int)width - 2, 2, 0x3884F4E6, true);
 }
 
 static void xr_ruler_input(Widget w, XtPointer client, XtPointer call) {
@@ -2167,11 +2227,23 @@ static void xr_ruler_input(Widget w, XtPointer client, XtPointer call) {
 	XEvent *ev = cbs ? cbs->event : NULL;
 	if (!st || !ev) return;
 
-	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
-		st->dragging = true;
-		st->drag_x = ev->xbutton.x;
-		if (XtIsRealized(w))
-			XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
+	if (ev->type == ButtonPress) {
+		if (ev->xbutton.button == Button4) {
+			st->offset_px += 25;
+			XRenderCanvasRedraw(w);
+			return;
+		}
+		if (ev->xbutton.button == Button5) {
+			st->offset_px -= 25;
+			XRenderCanvasRedraw(w);
+			return;
+		}
+		if (ev->xbutton.button == Button1) {
+			st->dragging = true;
+			st->drag_x = ev->xbutton.x;
+			if (XtIsRealized(w))
+				XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
+		}
 	} else if (ev->type == MotionNotify && st->dragging) {
 		int dx = ev->xmotion.x - st->drag_x;
 		if (dx != 0) {

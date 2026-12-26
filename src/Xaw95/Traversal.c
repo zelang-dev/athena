@@ -52,7 +52,7 @@ in this Software without prior written authorization from the X Consortium.
 
 	/* TODO: cache this on a per-display basis */
 
-static	XawFocusPolicy	globalPolicy = XawFocusPointer;
+static	XawFocusPolicy	globalPolicy = XawFocusExplicit;
 
 
 #if NeedFunctionPrototypes
@@ -191,6 +191,12 @@ Widget w;
 		!XtIsSensitive(w) || !w->core.visible || !XtIsManaged(w))
 		return False;
 
+	Widget anc;
+	for (anc = w; anc != NULL && !XtIsShell(anc); anc = XtParent(anc)) {
+		if (!anc->core.mapped_when_managed)
+			return False;
+	}
+
 	  /* Is there a resource? */
 
 	if (XtIsSubclass(w, simpleWidgetClass))
@@ -201,7 +207,9 @@ Widget w;
 	if (!traversal)
 		return False;
 
-	  /* TODO: test for visibility */
+	XWindowAttributes xwa;
+	if (!XGetWindowAttributes(XtDisplay(w), XtWindow(w), &xwa) || xwa.map_state != IsViewable)
+		return False;
 
 	return True;
 }

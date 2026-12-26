@@ -29,8 +29,10 @@
 
 #ifdef NATIVE_XAW
 #	include <X11/Xaw/Text.h>
+#	include <X11/Xaw/List.h
 #else
 #	include <Xaw95/Text.h>
+#	include <Xaw95/List.h>
 #endif
 
 #define _TextField_WIDGET_VERSION	1.0

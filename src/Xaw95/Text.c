@@ -301,11 +301,17 @@ XrmValuePtr	toVal;
 static void
 ClassInitialize()
 {
+  static const char wheelTrans[] =
+    "\nShift<Btn4Down>: scroll-one-line-down() scroll-one-line-down()\n"
+    "Shift<Btn5Down>: scroll-one-line-up() scroll-one-line-up()\n"
+    "<Btn4Down>: scroll-one-line-down() scroll-one-line-down() scroll-one-line-down()\n"
+    "<Btn5Down>: scroll-one-line-up() scroll-one-line-up() scroll-one-line-up()";
   int len1 = strlen (_XawDefaultTextTranslations1);
   int len2 = strlen (_XawDefaultTextTranslations2);
   int len3 = strlen (_XawDefaultTextTranslations3);
   int len4 = strlen (_XawDefaultTextTranslations4);
-  char *buf = XtMalloc ((unsigned)(len1 + len2 + len3 + len4 + 1));
+  int lenw = strlen (wheelTrans);
+  char *buf = XtMalloc ((unsigned)(len1 + len2 + len3 + len4 + lenw + 1));
   char *cp = buf;
 
   if (!XawFmt8Bit)
@@ -324,7 +330,8 @@ ClassInitialize()
   (void) strcpy( cp, _XawDefaultTextTranslations1); cp += len1;
   (void) strcpy( cp, _XawDefaultTextTranslations2); cp += len2;
   (void) strcpy( cp, _XawDefaultTextTranslations3); cp += len3;
-  (void) strcpy( cp, _XawDefaultTextTranslations4);
+  (void) strcpy( cp, _XawDefaultTextTranslations4); cp += len4;
+  (void) strcpy( cp, wheelTrans);
   textWidgetClass->core_class.tm_table = buf;
 
   XtAddConverter(XtRString, XtRScrollMode, CvtStringToScrollMode,

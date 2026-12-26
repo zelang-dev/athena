@@ -7,6 +7,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
+#include <Xaw95/Traversal.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -312,6 +313,8 @@ static void ActionFocusIn(Widget w, XEvent *event, String *params, Cardinal *num
 static void ActionFocusOut(Widget w, XEvent *event, String *params, Cardinal *num_params);
 static void ActionKeyActivate(Widget w, XEvent *event, String *params, Cardinal *num_params);
 static void ActionInput(Widget w, XEvent *event, String *params, Cardinal *num_params);
+static void ActionTabNext(Widget w, XEvent *event, String *params, Cardinal *num_params);
+static void ActionTabPrev(Widget w, XEvent *event, String *params, Cardinal *num_params);
 
 /* Default Translation Table (Supports Button/Toggle/Radio hover, press, keyboard focus & custom input) */
 static char defaultTranslations[] =
@@ -326,6 +329,8 @@ static char defaultTranslations[] =
      <FocusOut>:          focusOut()\n\
      <KeyDown>space:      keyActivate() input()\n\
      <KeyDown>Return:     keyActivate() input()\n\
+     Shift<KeyDown>Tab:   tabPrev()\n\
+     <KeyDown>Tab:        tabNext()\n\
      <KeyDown>:           input()\n\
      <KeyUp>:             input()";
 
@@ -337,6 +342,8 @@ static XtActionsRec actionsList[] = {
 	{"focusIn",     ActionFocusIn},
 	{"focusOut",    ActionFocusOut},
 	{"keyActivate", ActionKeyActivate},
+	{"tabNext",     ActionTabNext},
+	{"tabPrev",     ActionTabPrev},
 	{"input",       ActionInput}
 };
 
@@ -534,6 +541,54 @@ static void AllocateBackingStore(XRenderCanvasWidget cw) {
 		CPPolyEdge | CPPolyMode, &pa
 	);
 	cw->canvas.draw_ctx.target = cw->canvas.back_picture;
+}
+
+static Boolean IsInteractiveCanvas(Widget w) {
+	XRenderCanvasWidget cw = (XRenderCanvasWidget)w;
+	const char *nm = XtName(w);
+	if (nm && (strcmp(nm, "menubarSep") == 0 ||
+		strcmp(nm, "Image") == 0 ||
+		strcmp(nm, "XpmImage") == 0 ||
+		strcmp(nm, "tabButton") == 0 ||
+		strcmp(nm, "Anyimage") == 0)) {
+		return False;
+	}
+	return (cw->canvas.label != NULL ||
+		cw->canvas.toggle_mode ||
+		IsInRadioGroup(cw) ||
+		XtHasCallbacks(w, XtNcallback) == XtCallbackHasSome ||
+		XtHasCallbacks(w, XtNinputCallback) == XtCallbackHasSome);
+}
+
+static Boolean AcceptFocus(Widget w, Time *time) {
+	if (!XtIsRealized(w) || !XtIsSensitive(w) || !XtIsManaged(w) || !w->core.visible)
+		return False;
+	if (!IsInteractiveCanvas(w))
+		return False;
+
+	XWindowAttributes xwa;
+	if (!XGetWindowAttributes(XtDisplay(w), XtWindow(w), &xwa) || xwa.map_state != IsViewable)
+		return False;
+
+	Widget shell = w;
+	while (shell && !XtIsShell(shell))
+		shell = XtParent(shell);
+	if (shell)
+		XtSetKeyboardFocus(shell, w);
+	XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, *time);
+	return True;
+}
+
+static void ActionTabNext(Widget w, XEvent *event, String *params, Cardinal *num_params) {
+	Time tm = (event && event->type == KeyPress) ? event->xkey.time : CurrentTime;
+	(void)params; (void)num_params;
+	XawFocusNext(w, tm);
+}
+
+static void ActionTabPrev(Widget w, XEvent *event, String *params, Cardinal *num_params) {
+	Time tm = (event && event->type == KeyPress) ? event->xkey.time : CurrentTime;
+	(void)params; (void)num_params;
+	XawFocusPrevious(w, tm);
 }
 
 static void Initialize(Widget req, Widget new_w, ArgList args, Cardinal *num_args) {
@@ -827,12 +882,6 @@ static Boolean SetValues(Widget current, Widget request, Widget new_w, ArgList a
 		redraw = True;
 	}
 	return redraw;
-}
-
-static Boolean AcceptFocus(Widget w, Time *time) {
-	if (!XtIsRealized(w) || !XtIsSensitive(w) || !XtIsManaged(w)) return False;
-	XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, *time);
-	return True;
 }
 
 static int IgnoreRenderError(Display *dpy, XErrorEvent *err) {

@@ -71,6 +71,7 @@ typedef struct {
   GC cursorGC;			/* GC for cursor (not clipped like drawGC) */
   GC dashGC;			/* GC for cursor when we don't have focus */
   GC eraseGC;			/* GC for erasing (not clipped) */
+  GC focusGC;
 
   int CursorPos;		/* text position of cursor */
   int OldCursorPos;		/* previous position */

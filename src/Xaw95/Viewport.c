@@ -89,6 +89,52 @@ static Boolean SetValues(), Layout();
 static XtGeometryResult GeometryManager(), PreferredGeometry();
 static void Redisplay();
 
+static void MoveChild(ViewportWidget w, Position x, Position y);
+static void ScrollWheel(Widget w, XEvent *event, String *params, Cardinal *num_params) {
+	ViewportWidget vw = (ViewportWidget)w;
+	Widget child = vw->viewport.child;
+	int dir = -1;
+	Boolean horiz = False;
+	int step = 36;
+	Position x, y;
+
+	if (!child) return;
+
+	if (*num_params >= 1 && params[0]) {
+		if (strcmp(params[0], "Down") == 0 || strcmp(params[0], "Right") == 0)
+			dir = 1;
+		if (strcmp(params[0], "Left") == 0 || strcmp(params[0], "Right") == 0)
+			horiz = True;
+	}
+
+	if (*num_params >= 2 && params[1]) {
+		int val = atoi(params[1]);
+		if (val > 0) step = val;
+	}
+
+	if (horiz && !vw->viewport.allowhoriz) return;
+	if (!horiz && !vw->viewport.allowvert) {
+		if (vw->viewport.allowhoriz)
+			horiz = True;
+		else
+			return;
+	}
+
+	x = child->core.x - (horiz ? dir * step : 0);
+	y = child->core.y - (!horiz ? dir * step : 0);
+	MoveChild(vw, x, y);
+}
+
+static char defaultTranslations[] =
+"Shift<Btn4Down>: ScrollWheel(Left)\n\
+   Shift<Btn5Down>: ScrollWheel(Right)\n\
+   <Btn4Down>:      ScrollWheel(Up)\n\
+   <Btn5Down>:      ScrollWheel(Down)";
+
+static XtActionsRec actions[] = {
+	{"ScrollWheel", ScrollWheel},
+};
+
 #define superclass	(&formClassRec)
 ViewportClassRec viewportClassRec = {
   { /* core_class fields */
@@ -101,8 +147,8 @@ ViewportClassRec viewportClassRec = {
     /* initialize	  */	Initialize,
     /* initialize_hook    */    NULL,
     /* realize		  */	Realize,
-    /* actions		  */	NULL,
-    /* num_actions	  */	0,
+	/* actions            */    actions,
+	/* num_actions        */    XtNumber(actions),
     /* resources	  */	resources,
     /* num_resources	  */	XtNumber(resources),
     /* xrm_class	  */	NULLQUARK,
@@ -117,10 +163,10 @@ ViewportClassRec viewportClassRec = {
     /* set_values_hook    */    NULL,
     /* set_values_almost  */    XtInheritSetValuesAlmost,
     /* get_values_hook    */	NULL,
-	/* accept_focus	  */	XawAcceptFocus,
+	/* accept_focus	  */		NULL,
     /* version            */    XtVersion,
     /* callback_private	  */	NULL,
-    /* tm_table    	  */	NULL,
+	/* tm_table    	  */	defaultTranslations,
     /* query_geometry     */    PreferredGeometry,
     /* display_accelerator*/	XtInheritDisplayAccelerator,
     /* extension          */	NULL
@@ -175,16 +221,16 @@ static Widget CreateScrollbar(w, horizontal)
 
     XtSetArg(barArgs[0], XtNorientation,
 	      horizontal ? XtorientHorizontal : XtorientVertical );
-    XtSetArg(barArgs[1], XtNlength,
-	     horizontal ? clip->core.width-4*sw : clip->core.height-4*sw);
-    XtSetArg(barArgs[2], XtNleft,
-	     (!horizontal && w->viewport.useright) ? XtChainRight-2*sw : XtChainLeft+2*sw);
-    XtSetArg(barArgs[3], XtNright,
-	     (!horizontal && !w->viewport.useright) ? XtChainLeft+2*sw : XtChainRight-2*sw);
-    XtSetArg(barArgs[4], XtNtop,
-	     (horizontal && w->viewport.usebottom) ? XtChainBottom-2*sw : XtChainTop+2*sw);
-    XtSetArg(barArgs[5], XtNbottom,
-	     (horizontal && !w->viewport.usebottom) ? XtChainTop+2*sw : XtChainBottom-2*sw);
+	XtSetArg(barArgs[1], XtNlength,
+		horizontal ? clip->core.width : clip->core.height);
+	XtSetArg(barArgs[2], XtNleft,
+		(!horizontal && w->viewport.useright) ? XtChainRight : XtChainLeft);
+	XtSetArg(barArgs[3], XtNright,
+		(!horizontal && !w->viewport.useright) ? XtChainLeft : XtChainRight);
+	XtSetArg(barArgs[4], XtNtop,
+		(horizontal &&w->viewport.usebottom) ? XtChainBottom : XtChainTop);
+	XtSetArg(barArgs[5], XtNbottom,
+		(horizontal && !w->viewport.usebottom) ? XtChainTop : XtChainBottom);
 
     bar = XtCreateWidget((horizontal ? "horizontal" : "vertical"),
 			  scrollbarWidgetClass, (Widget)w,
@@ -204,6 +250,39 @@ static Widget CreateScrollbar(w, horizontal)
     XtManageChild( bar );
 
     return bar;
+	}
+
+static void ViewportChildWheelEH(Widget w, XtPointer closure, XEvent *event, Boolean *continue_to_dispatch) {
+	ViewportWidget vw = (ViewportWidget)closure;
+	Widget child;
+	int dir;
+	Boolean horiz;
+	Position x, y;
+	(void)w;
+
+	if (!vw || !event || event->type != ButtonPress) return;
+	if (event->xbutton.button != Button4 && event->xbutton.button != Button5) return;
+
+	child = vw->viewport.child;
+	if (!child) return;
+
+	dir = (event->xbutton.button == Button4) ? -1 : 1;
+	horiz = (event->xbutton.state & ShiftMask) ? True : False;
+
+	if (horiz && !vw->viewport.allowhoriz) return;
+	if (!horiz && !vw->viewport.allowvert) {
+		if (vw->viewport.allowhoriz)
+			horiz = True;
+		else
+			return;
+	}
+
+	x = child->core.x - (horiz ? dir * 36 : 0);
+	y = child->core.y - (!horiz ? dir * 36 : 0);
+	MoveChild(vw, x, y);
+
+	if (continue_to_dispatch)
+		*continue_to_dispatch = False;
 }
 
 /* ARGSUSED */
@@ -230,34 +309,42 @@ static void Initialize(request, new, args, num_args)
     w->viewport.child = (Widget) NULL;
     w->viewport.horiz_bar = w->viewport.vert_bar = (Widget)NULL;
 
-    /* Create 3d Widget */
+	/* Create 3d Widget */
 
-    arg_cnt=0;
-    XtSetArg(threeD_args[arg_cnt], XtNleft, XtChainLeft); arg_cnt++;
-    XtSetArg(threeD_args[arg_cnt], XtNright, XtChainRight); arg_cnt++;
-    XtSetArg(threeD_args[arg_cnt], XtNtop, XtChainTop); arg_cnt++;
-    XtSetArg(threeD_args[arg_cnt], XtNbottom, XtChainBottom); arg_cnt++;
-    XtSetArg(threeD_args[arg_cnt], XtNwidth, w->core.width); arg_cnt++;
-    XtSetArg(threeD_args[arg_cnt], XtNheight, w->core.height); arg_cnt++;
-    XtSetArg(threeD_args[arg_cnt], XtNinvertBorder, TRUE); arg_cnt++;
-    w->viewport.threeD=(ThreeDWidget)XtCreateManagedWidget("threeD",threeDWidgetClass, new,
-							   threeD_args, arg_cnt);
-    XtVaGetValues((Widget)(w->viewport.threeD),XtNshadowWidth, &sw,NULL);
+	Dimension init_w = (w->core.width > 0) ? w->core.width : 1;
+	Dimension init_h = (w->core.height > 0) ? w->core.height : 1;
 
-    /* Create Clip Widget */
+	arg_cnt = 0;
+	XtSetArg(threeD_args[arg_cnt], XtNleft, XtChainLeft); arg_cnt++;
+	XtSetArg(threeD_args[arg_cnt], XtNright, XtChainRight); arg_cnt++;
+	XtSetArg(threeD_args[arg_cnt], XtNtop, XtChainTop); arg_cnt++;
+	XtSetArg(threeD_args[arg_cnt], XtNbottom, XtChainBottom); arg_cnt++;
+	XtSetArg(threeD_args[arg_cnt], XtNwidth, init_w); arg_cnt++;
+	XtSetArg(threeD_args[arg_cnt], XtNheight, init_h); arg_cnt++;
+	XtSetArg(threeD_args[arg_cnt], XtNinvertBorder, TRUE); arg_cnt++;
+	w->viewport.threeD = (ThreeDWidget)XtCreateManagedWidget("threeD", threeDWidgetClass, new,
+		threeD_args, arg_cnt);
+	XtVaGetValues((Widget)(w->viewport.threeD), XtNshadowWidth, &sw, NULL);
 
-    arg_cnt = 0;
-    XtSetArg(clip_args[arg_cnt], XtNbackgroundPixmap, None); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNborderWidth, 0); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNleft, XtChainLeft+2*sw); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNright, XtChainRight-2*sw); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNtop, XtChainTop+2*sw); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNbottom, XtChainBottom-2*sw); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNwidth, w->core.width-4*sw); arg_cnt++;
-    XtSetArg(clip_args[arg_cnt], XtNheight, w->core.height-4*sw); arg_cnt++;
+	/* Create Clip Widget */
 
-    w->viewport.clip = XtCreateManagedWidget("clip", widgetClass, new,
-					     clip_args, arg_cnt);
+	clip_width = (init_w > 4 * sw) ? (init_w - 4 * sw) : 1;
+	clip_height = (init_h > 4 * sw) ? (init_h - 4 * sw) : 1;
+
+	arg_cnt = 0;
+	XtSetArg(clip_args[arg_cnt], XtNbackgroundPixmap, None); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNborderWidth, 0); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNleft, XtChainLeft); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNright, XtChainRight); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNtop, XtChainTop); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNbottom, XtChainBottom); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNwidth, clip_width); arg_cnt++;
+	XtSetArg(clip_args[arg_cnt], XtNheight, clip_height); arg_cnt++;
+
+	w->viewport.clip = XtCreateManagedWidget("clip", widgetClass, new,
+		clip_args, arg_cnt);
+	XtAddEventHandler(w->viewport.clip, ButtonPressMask, False,
+		ViewportChildWheelEH, (XtPointer)w);
 
     if (!w->viewport.forcebars)
         return;		 /* If we are not forcing the bars then we are done. */
@@ -277,15 +364,21 @@ static void Initialize(request, new, args, num_args)
     clip_width = w->core.width-4*sw;
     clip_height = w->core.height-4*sw;
 
-    if ( (h_bar != NULL) &&
-	 ((int)w->core.width >
-	  (int)(h_bar->core.width + h_bar->core.border_width)) )
-        clip_width -= h_bar->core.width + h_bar->core.border_width;
+	if ((h_bar != NULL) &&
+		((int)clip_width >
+			(int)(h_bar->core.width + h_bar->core.border_width)))
+		clip_width -= h_bar->core.width + h_bar->core.border_width;
 
-    if ( (v_bar != NULL) &&
-	 ((int)w->core.height >
-	  (int)(v_bar->core.height + v_bar->core.border_width)) )
-        clip_height -= v_bar->core.height + v_bar->core.border_width;
+	if ((v_bar != NULL) &&
+		((int)clip_height >
+			(int)(v_bar->core.height + v_bar->core.border_width)))
+		clip_height -= v_bar->core.height + v_bar->core.border_width;
+
+	AssignMax(clip_width, 1);
+	AssignMax(clip_height, 1);
+
+	clip_width = (init_w > 4 * sw) ? (init_w - 4 * sw) : 1;
+	clip_height = (init_h > 4 * sw) ? (init_h - 4 * sw) : 1;
 
     arg_cnt = 0;
     XtSetArg(clip_args[arg_cnt], XtNwidth, clip_width); arg_cnt++;
@@ -319,15 +412,20 @@ static void Realize(widget, value_mask, attributes)
     (*w->core.widget_class->core_class.resize)(widget);	/* turn on bars */
 
     XtRealizeWidget( threeD );
-    XLowerWindow( XtDisplay(threeD), XtWindow(threeD) );
-    if (child != (Widget)NULL) {
-	XtMoveWidget( child, (Position)0, (Position)0 );
-	XtRealizeWidget( clip );
-	XtRealizeWidget( child );
-	XReparentWindow( XtDisplay(w), XtWindow(child), XtWindow(clip),
-			 (Position)0, (Position)0 );
-	XtMapWidget( child );
-    }
+	XLowerWindow(XtDisplay(threeD), XtWindow(threeD));
+	if (child != (Widget)NULL) {
+		XtMoveWidget(child, (Position)0, (Position)0);
+		XtRealizeWidget(clip);
+		XRaiseWindow(XtDisplay(clip), XtWindow(clip));
+		XtRealizeWidget(child);
+		XReparentWindow(XtDisplay(w), XtWindow(child), XtWindow(clip),
+			(Position)0, (Position)0);
+		XtMapWidget(child);
+	}
+	if (w->viewport.vert_bar && XtIsRealized(w->viewport.vert_bar))
+		XRaiseWindow(XtDisplay(w), XtWindow(w->viewport.vert_bar));
+	if (w->viewport.horiz_bar && XtIsRealized(w->viewport.horiz_bar))
+		XRaiseWindow(XtDisplay(w), XtWindow(w->viewport.horiz_bar));
 }
 
 /* ARGSUSED */
@@ -384,6 +482,8 @@ static void ChangeManaged(widget)
     if (child != w->viewport.child) {
 	w->viewport.child = child;
 	if (child != (Widget)NULL) {
+		XtAddEventHandler(child, ButtonPressMask, False,
+			ViewportChildWheelEH, (XtPointer)w);
 	    XtResizeWidget( child, child->core.width,
 			    child->core.height, (Dimension)0 );
 	    if (XtIsRealized(widget)) {
@@ -478,10 +578,7 @@ static void SendReport (w, changed)
 }
 
 
-static void MoveChild(w, x, y)
-    ViewportWidget w;
-    Position x, y;
-{
+static void MoveChild(ViewportWidget w, Position x, Position y) {
     Widget child = w->viewport.child;
     Widget clip = w->viewport.clip;
 
@@ -629,11 +726,15 @@ static void ComputeLayout(widget, query, destroy_scrollbars)
 		     && intended.height != prev_height));
     }
 
-    if (XtIsRealized(threeD))
-      XLowerWindow( XtDisplay(threeD), XtWindow(threeD) );
+	AssignMax(clip_width, 1);
+	AssignMax(clip_height, 1);
 
-    XtMoveWidget( threeD, (Position)0, (Position)0 );
-    XtResizeWidget( threeD, w->core.width, w->core.height, 0 );
+	if (XtIsRealized(threeD))
+		XLowerWindow(XtDisplay(threeD), XtWindow(threeD));
+
+	XtMoveWidget(threeD, (Position)0, (Position)0);
+	XtResizeWidget(threeD, (w->core.width > 0 ? w->core.width : 1),
+		(w->core.height > 0 ? w->core.height : 1), 0);
 
     if (XtIsRealized(clip))
 	XRaiseWindow( XtDisplay(clip), XtWindow(clip) );
@@ -1019,8 +1120,30 @@ static Boolean GetGeometry(w, width, height)
     Widget w;
     Dimension width, height;
 {
+    ViewportWidget vw = (ViewportWidget)w;
     XtWidgetGeometry geometry, return_geom;
     XtGeometryResult result;
+    Dimension sw = 0;
+
+    if (vw->viewport.threeD)
+	XtVaGetValues((Widget)(vw->viewport.threeD), XtNshadowWidth, &sw, NULL);
+
+    /* Account for ThreeD sunken border and scrollbar thickness */
+    width += 4 * sw;
+    height += 4 * sw;
+    if (vw->viewport.allowvert) {
+	Dimension sb_w = vw->viewport.vert_bar ? vw->viewport.vert_bar->core.width : 17;
+	width += sb_w;
+    }
+    if (vw->viewport.allowhoriz) {
+	Dimension sb_h = vw->viewport.horiz_bar ? vw->viewport.horiz_bar->core.height : 17;
+	height += sb_h;
+    }
+
+    if (w->core.width != 0 && width < w->core.width)
+	width = w->core.width;
+    if (w->core.height != 0 && height < w->core.height)
+	height = w->core.height;
 
     if (width == w->core.width && height == w->core.height)
 	return False;
@@ -1030,9 +1153,9 @@ static Boolean GetGeometry(w, width, height)
     geometry.height = height;
 
     if (XtIsRealized(w)) {
-	if (((ViewportWidget)w)->viewport.allowhoriz && width > w->core.width)
+	if (vw->viewport.allowhoriz && width > w->core.width)
 	    geometry.width = w->core.width;
-	if (((ViewportWidget)w)->viewport.allowvert && height > w->core.height)
+	if (vw->viewport.allowvert && height > w->core.height)
 	    geometry.height = w->core.height;
     } else {
 	/* This is the Realize call; we'll inherit a w&h iff none currently */
@@ -1051,15 +1174,49 @@ static Boolean GetGeometry(w, width, height)
 }
 
 static XtGeometryResult PreferredGeometry(Widget w, XtWidgetGeometry *constraints, XtWidgetGeometry *reply) {
-    if (((ViewportWidget)w)->viewport.child != NULL)
-	return XtQueryGeometry( ((ViewportWidget)w)->viewport.child,
-			       constraints, reply );
-    else
+	ViewportWidget vw = (ViewportWidget)w;
+	Dimension sw = 0;
+	if (vw->viewport.threeD)
+		XtVaGetValues((Widget)(vw->viewport.threeD), XtNshadowWidth, &sw, NULL);
+
+	if (vw->viewport.child != NULL) {
+		XtGeometryResult res = XtQueryGeometry(vw->viewport.child, constraints, reply);
+		if (vw->core.width > 0) {
+			reply->width = vw->core.width;
+			reply->request_mode |= CWWidth;
+		} else {
+			reply->width += 4 * sw;
+			if (vw->viewport.allowvert) {
+				Dimension sb_w = vw->viewport.vert_bar ? vw->viewport.vert_bar->core.width : 17;
+				reply->width += sb_w;
+			}
+			reply->request_mode |= CWWidth;
+		}
+		if (vw->core.height > 0) {
+			reply->height = vw->core.height;
+			reply->request_mode |= CWHeight;
+		} else {
+			reply->height += 4 * sw;
+			if (vw->viewport.allowhoriz) {
+				Dimension sb_h = vw->viewport.horiz_bar ? vw->viewport.horiz_bar->core.height : 17;
+				reply->height += sb_h;
+			}
+			reply->request_mode |= CWHeight;
+		}
+		if (vw->core.width > 0 && vw->core.height > 0) {
+			if (constraints &&
+				(((constraints->request_mode & CWWidth) && constraints->width != reply->width) ||
+				 ((constraints->request_mode & CWHeight) && constraints->height != reply->height)))
+				return XtGeometryAlmost;
+			return XtGeometryYes;
+		}
+		return res;
+	}
 	return XtGeometryYes;
 }
 
 
-void XawViewportSetLocation (Widget gw, float xoff, float yoff) {
+void XawViewportSetLocation(Widget gw, float xoff, float yoff) {
     ViewportWidget w = (ViewportWidget) gw;
     Widget child = w->viewport.child;
     Position x, y;

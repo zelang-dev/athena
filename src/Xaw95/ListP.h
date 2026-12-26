@@ -86,6 +86,7 @@ typedef struct {
     XtCallbackList callback;
 
     /* private state */
+	Boolean     has_focus;
     int         is_highlighted,	/* set to the item currently highlighted. */
                 highlight,	/* set to the item that should be highlighted.*/
                 col_width,	/* width of each column. */
@@ -95,7 +96,6 @@ typedef struct {
     GC		normgc,		/* a couple of GC's. */
                 revgc,
                 graygc;		/* used when inactive. */
-
     int         freedoms;       /* flags for resizing height and width */
 
 } ListPart;

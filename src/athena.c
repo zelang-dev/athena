@@ -12,6 +12,7 @@ typedef struct timedaction_s {
 static void pip_resize(ats_video_info *ctx, int w, int h);
 static void toggle_fullscreen(ats_video_info *ctx);
 static void toggle_pip(ats_video_info *ctx);
+static void ats_bind_wheel_translations(Widget w);
 
 static ats_t *main_athena_info = NULL;
 static volatile bool main_athena_shutdown = false;
@@ -457,6 +458,7 @@ void verify_field(Widget self, XtPointer client, XtPointer data) {
 
 FORCEINLINE ats_wnd ats_richtext_set(ats_wnd on, int width, int height) {
 	ats_wnd w = xr_create_richtext(on, width, height);
+	ats_bind_wheel_translations(w);
 	xr_tabs_register_page(on, "Richtext", w);
 	return w;
 }
@@ -569,7 +571,7 @@ FORCEINLINE void ats_alignfield(ats_wnd self, ats_wnd to, bool is_vert) {
 
 FORCEINLINE ats_wnd ats_viewportfull_set(const char *tag, ats_wnd on, ats_wnd alignto, int width,
 	int height, bool force_bars, bool allowHoriz, bool alignVert) {
-	return XtVaCreateManagedWidget(tag,
+	ats_wnd view = XtVaCreateManagedWidget(tag,
 		viewportWidgetClass, on,
 		XtNallowHoriz, allowHoriz,
 		XtNwidth, width,
@@ -583,10 +585,12 @@ FORCEINLINE ats_wnd ats_viewportfull_set(const char *tag, ats_wnd on, ats_wnd al
 		XtNbackground, 0xffffff,
 		(alignVert ? XtNfromVert : XtNfromHoriz), alignto,
 		NULL, 0);
+	ats_bind_wheel_translations(view);
+	return view;
 }
 
 FORCEINLINE ats_wnd ats_viewport_set(ats_wnd on, int row, bool force_bars, bool allow_horizontal) {
-	return XtVaCreateManagedWidget("viewport",
+	ats_wnd view = XtVaCreateManagedWidget("viewport",
 		viewportWidgetClass, on,
 		XtNallowHoriz, allow_horizontal,
 		XtNallowVert, True,
@@ -600,6 +604,9 @@ FORCEINLINE ats_wnd ats_viewport_set(ats_wnd on, int row, bool force_bars, bool 
 		XtNborderWidth, 0,
 		XtNbackground, 0xffffff,
 		NULL, 0);
+
+	ats_bind_wheel_translations(view);
+	return view;
 }
 
 ats_wnd ats_mainarea_set(ats_t *ui, ats_wnd on, int row) {
@@ -908,6 +915,7 @@ FORCEINLINE ats_wnd ats_listfull_set(const char *tag, ats_wnd on, char **itemlis
 		XtNforceColumns, columnForced,
 		XtNverticalList, listVert,
 		NULL);
+	ats_bind_wheel_translations(list);
 	ats_callback_set(list, action, (XtPointer)data);
 	return list;
 }
@@ -915,6 +923,7 @@ FORCEINLINE ats_wnd ats_listfull_set(const char *tag, ats_wnd on, char **itemlis
 FORCEINLINE ats_wnd ats_list_set(const char *tag, ats_wnd on, _platform_cb action, void *data) {
 	Widget list = XtVaCreateManagedWidget(tag,
 		listWidgetClass, on, NULL);
+	ats_bind_wheel_translations(list);
 	ats_callback_set(list, action, (XtPointer)data);
 	return list;
 }
@@ -1788,6 +1797,84 @@ void ats_clipboard_bind(ats_wnd w) {
 		ats_clipboard_keyhandler, NULL);
 }
 
+static void ats_viewport_wheel_step(Widget vp, int delta_y) {
+	if (!vp || !XtIsSubclass(vp, viewportWidgetClass)) return;
+	Widget clip = XtNameToWidget(vp, "clip");
+	if (!clip) return;
+
+	/* Find the reparented scrolled child inside Viewport */
+	WidgetList children = NULL;
+	Cardinal num = 0, i;
+	Widget child = NULL;
+	XtVaGetValues(vp, XtNchildren, &children, XtNnumChildren, &num, NULL);
+	for (i = 0; i < num; i++) {
+		const char *nm = XtName(children[i]);
+		if (nm && strcmp(nm, "clip") != 0 && strcmp(nm, "threeD") != 0 &&
+			strcmp(nm, "vertical") != 0 && strcmp(nm, "horizontal") != 0) {
+			child = children[i];
+			break;
+		}
+	}
+	if (!child) return;
+
+	Position cur_x = 0, cur_y = 0;
+	XtVaGetValues(child, XtNx, &cur_x, XtNy, &cur_y, NULL);
+	/* XawViewportSetCoordinates takes positive scroll offsets */
+	int next_y = (int)(-cur_y) + delta_y;
+	if (next_y < 0) next_y = 0;
+	XawViewportSetCoordinates(vp, (Position)(-cur_x), (Position)next_y);
+}
+
+static void ats_wheel_event_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	(void)client;
+	if (!w || !ev || ev->type != ButtonPress) return;
+	if (ev->xbutton.button != Button4 && ev->xbutton.button != Button5) return;
+
+	int dir = (ev->xbutton.button == Button4) ? -1 : 1;
+
+	/* Walk up to the nearest enclosing Viewport and scroll it smoothly */
+	Widget p = w;
+	while (p) {
+		if (XtIsSubclass(p, viewportWidgetClass)) {
+			ats_viewport_wheel_step(p, dir * 36);
+			if (cont) *cont = False;
+			return;
+		}
+		p = XtParent(p);
+	}
+}
+
+static void ats_viewport_child_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	(void)client; (void)cont;
+	if (!w || !ev || ev->type != CreateNotify) return;
+	Widget child = XtWindowToWidget(XtDisplay(w), ev->xcreatewindow.window);
+	if (child && child != w)
+		XtAddEventHandler(child, ButtonPressMask, False, ats_wheel_event_eh, NULL);
+}
+
+static void ats_bind_wheel_translations(Widget w) {
+	if (!w) return;
+	if (XtIsSubclass(w, asciiTextWidgetClass)) {
+		static XtTranslations text_wheel_trans = NULL;
+		if (!text_wheel_trans) {
+			text_wheel_trans = XtParseTranslationTable(
+				"<Btn4Down>: scroll-one-line-down() scroll-one-line-down() scroll-one-line-down()\n"
+				"<Btn5Down>: scroll-one-line-up() scroll-one-line-up() scroll-one-line-up()\n");
+		}
+		XtOverrideTranslations(w, text_wheel_trans);
+	} else if (XtIsSubclass(w, viewportWidgetClass)) {
+		XtAddEventHandler(w, ButtonPressMask, False, ats_wheel_event_eh, NULL);
+		XtAddEventHandler(w, SubstructureNotifyMask, False, ats_viewport_child_eh, NULL);
+		Widget clip = XtNameToWidget(w, "clip");
+		if (clip) {
+			XtAddEventHandler(clip, ButtonPressMask, False, ats_wheel_event_eh, NULL);
+			XtAddEventHandler(clip, SubstructureNotifyMask, False, ats_viewport_child_eh, NULL);
+		}
+	} else if (XtIsSubclass(w, listWidgetClass)) {
+		XtAddEventHandler(w, ButtonPressMask, False, ats_wheel_event_eh, NULL);
+	}
+}
+
 ats_wnd ats_ascii_set(ats_wnd on, ats_str tagtitle, char *buffer, ats_editmode mode,
 	ats_texttype type, int width, int height) {
 	Widget textwindow = XtVaCreateManagedWidget(tagtitle, asciiTextWidgetClass, on,
@@ -1809,6 +1896,7 @@ ats_wnd ats_ascii_set(ats_wnd on, ats_str tagtitle, char *buffer, ats_editmode m
 		NULL);
 
 	XtAddCallback(textwindow, XtNcallback, ats_clipboard_selection, NULL);
+	ats_bind_wheel_translations(textwindow);
 	ats_clipboard_bind(textwindow);
 	return textwindow;
 }

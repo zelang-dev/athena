@@ -78,6 +78,8 @@ static char defaultTranslations[] =
     "<Btn1Down>:   NotifyScroll()\n\
      <Btn2Down>:   MoveThumb() NotifyThumb() \n\
      <Btn3Down>:   NotifyScroll()\n\
+     <Btn4Down>:   ScrollWheel(Backward)\n\
+     <Btn5Down>:   ScrollWheel(Forward)\n\
      <Btn1Motion>: HandleThumb() \n\
      <Btn3Motion>: HandleThumb() \n\
      <Btn2Motion>: MoveThumb() NotifyThumb() \n\
@@ -87,6 +89,8 @@ static char defaultTranslations[] =
     "<Btn1Down>:   StartScroll(Forward) \n\
      <Btn2Down>:   StartScroll(Continuous) MoveThumb() NotifyThumb() \n\
      <Btn3Down>:   StartScroll(Backward) \n\
+     <Btn4Down>:   ScrollWheel(Backward)\n\
+     <Btn5Down>:   ScrollWheel(Forward)\n\
      <Btn2Motion>: MoveThumb() NotifyThumb() \n\
      <BtnUp>:      NotifyScroll(Proportional) EndScroll()";
 #ifdef bogusScrollKeys
@@ -170,17 +174,19 @@ static void MoveThumb();
 static void NotifyThumb();
 static void NotifyScroll();
 static void EndScroll();
+static void ScrollWheel();
 
 static XtActionsRec actions[] = {
 #ifdef ARROW_SCROLLBAR
-    {"HandleThumb",	HandleThumb},
+	{"HandleThumb",	HandleThumb},
 #else
-    {"StartScroll",     StartScroll},
+	{"StartScroll",     StartScroll},
 #endif
-    {"MoveThumb",	MoveThumb},
-    {"NotifyThumb",	NotifyThumb},
-    {"NotifyScroll",	NotifyScroll},
-    {"EndScroll",	EndScroll}
+	{"MoveThumb",	MoveThumb},
+	{"NotifyThumb",	NotifyThumb},
+	{"NotifyScroll",	NotifyScroll},
+	{"EndScroll",	EndScroll},
+	{"ScrollWheel",	ScrollWheel}
 };
 
 
@@ -1337,6 +1343,25 @@ static void EndScroll(w, event, params, num_params )
     XFlush (XtDisplay (w));
     sbw->scrollbar.direction = 0;
 #endif
+}
+
+/* ARGSUSED */
+static void ScrollWheel(w, event, params, num_params)
+	Widget w;
+	XEvent *event;
+	String *params;
+	Cardinal *num_params;
+{
+	ScrollbarWidget sbw = (ScrollbarWidget)w;
+	int step;
+	int dir = -1;
+
+	if (*num_params > 0 && params[0] &&
+		(params[0][0] == 'F' || params[0][0] == 'f' || params[0][0] == 'D' || params[0][0] == 'd'))
+		dir = 1;
+
+	step = MAX(15, (int)sbw->scrollbar.length / 8);
+	XtCallCallbacks(w, XtNscrollProc, (XtPointer)(__intptr_t)(dir * step));
 }
 
 static float FractionLoc (sbw, x, y)
