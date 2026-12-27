@@ -230,8 +230,15 @@ int len;
     if ( ((int) width) <= -x)	           /* Don't draw if we can't see it. */
       return(width);
 
-    while( XTextWidth(sink->ascii_sink.font, (char *) buf, real_len) + x > max_x )
-      real_len--;
+	if (x >= max_x)
+		return(0);
+
+	while (real_len > 0 &&
+		XTextWidth(sink->ascii_sink.font, (char *)buf, real_len) + x > max_x)
+		real_len--;
+
+	if (real_len <= 0)
+		return(0);
 
     width = XTextWidth(sink->ascii_sink.font, (char *) buf, real_len);
     height=sink->ascii_sink.font->ascent + sink->ascii_sink.font->descent;

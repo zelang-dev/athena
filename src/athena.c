@@ -1896,7 +1896,9 @@ ats_wnd ats_ascii_set(ats_wnd on, ats_str tagtitle, char *buffer, ats_editmode m
 		XtNbackground, 0xFFFFFF,
 		NULL);
 
-	XtAddCallback(textwindow, XtNcallback, ats_clipboard_selection, NULL);
+	Widget src = XawTextGetSource(textwindow);
+	if (src)
+		XtAddCallback(src, XtNcallback, ats_clipboard_selection, NULL);
 	ats_bind_wheel_translations(textwindow);
 	ats_clipboard_bind(textwindow);
 	return textwindow;
@@ -1908,44 +1910,47 @@ ats_wnd ats_console(ats_wnd on, ats_str title, char *buffer, int width, int heig
 	return textwindow;
 }
 
+static void ats_opendlg_done_cb(ats_wnd self, XtPointer client, XtPointer filepath) {
+	ats_t *dlg = (ats_t *)client;
+	if (dlg && filepath) {
+		free(dlg->user_data);
+		dlg->user_data = strdup((const char *)filepath);
+	}
+	ats_cancel(self);
+}
+
 void ats_editfile(ats_wnd self, XtPointer parent, XtPointer filepath) {
 	ats_t ui = {0};
-	Cardinal num_args = 0;
-	Arg arglist[10];
 
 	if (filepath == NULL) {
-		ats_cancel(self);
+		if (self) ats_cancel(self);
+		return;
+	}
+
+	if (parent) {
+		ats_opendlg_done_cb(self, parent, filepath);
 		return;
 	}
 
 	ui.use_icon = editor_xpm;
-	if (ats_window(&ui, filepath, 400, 400, false)) {
-		Widget textwindow = ats_ascii_set(ui.topLevel, "editfile", filepath, XawtextEdit, XawAsciiFile, 400, 400);
+	if (ats_window(&ui, (const char *)filepath, 400, 400, false)) {
+		Widget textwindow = ats_ascii_set(ui.topLevel, "editfile", (char *)filepath,
+			XawtextEdit, XawAsciiFile, 400, 400);
 		ResetSourceChanged(textwindow);
 
 		ui.wnd = ui.topLevel;
 		ui.app->wnd = ui.topLevel;
 		ui.app->app_data = textwindow;
-		ui.app->name = filepath;
+		ui.app->name = (const char *)filepath;
 		ui.app->ats = &ui;
-
-		if (parent) {
-			ats_t *ats = (ats_t *)parent;
-			XtUnmapWidget(ats->topLevel);
-			ats_cancel(self);
-		}
 
 		ats_active(&ui);
 		ats_destroy(&ui);
 	}
 }
 
-void ats_save_dialog(app_t *self, _platform_cb save_handler) {
-	//XawAsciiSaveAsFile(XawTextGetSource(self), data);
-	//ResetSourceChanged(self);
-}
-
 void ats_open_dialog(app_t *self, _platform_cb open_handler) {
+	(void)self;
 	ats_t ui = {0};
 	char *filter = "*";
 	char *dir = "./";
@@ -1959,16 +1964,29 @@ void ats_open_dialog(app_t *self, _platform_cb open_handler) {
 		if (open_handler)
 			XtAddCallback(fileSelect, XtNcallback, open_handler, &ui);
 		else
-			XtAddCallback(fileSelect, XtNcallback, (XtCallbackProc)ats_editfile, &ui);
+			XtAddCallback(fileSelect, XtNcallback, (XtCallbackProc)ats_opendlg_done_cb, &ui);
 
 		FileSelectSet(fileSelect, dir, filter, initial);
 		ui.app->app_data = (void *)fileSelect;
 		ui.app->name = "Select File";
 		ui.app->wnd = ui.topLevel;
 		ui.app->ats = &ui;
+
 		ats_active(&ui);
+		char *chosen = (char *)ui.user_data;
+		ui.user_data = NULL;
 		ats_destroy(&ui);
+
+		if (chosen) {
+			ats_editfile(NULL, NULL, chosen);
+			free(chosen);
+		}
 	}
+}
+
+void ats_save_dialog(app_t *self, _platform_cb save_handler) {
+	//XawAsciiSaveAsFile(XawTextGetSource(self), data);
+	//ResetSourceChanged(self);
 }
 
 void ats_cancel(ats_wnd self) {

@@ -73,7 +73,7 @@ in this Software without prior written authorization from the X Consortium.
 #include <stdio.h>
 #include <ctype.h>
 #include <errno.h>
-
+extern void ats_debug(const char *format, ...);
 /****************************************************************
  *
  * Full class record constant
@@ -1336,7 +1336,7 @@ FreeAllPieces(src)
   MultiPiece * next, * first = src->multi_src.first_piece;
 
   if (first->prev != NULL)
-    printf("Xaw MultiSrc Object: possible memory leak in FreeAllPieces().\n");
+    ats_debug("Xaw MultiSrc Object: possible memory leak in FreeAllPieces().\n");
 
   for ( ; first != NULL ; first = next ) {
     next = first->next;

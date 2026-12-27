@@ -62,6 +62,11 @@ static void PopupMenu();
 static char defaultTranslations[] =
 "<EnterWindow>: highlight()\n\
  <LeaveWindow>: reset()\n\
+ <Key>Down: reset() PopupMenu()	\n\
+ <Key>KP_Down: reset() PopupMenu()	\n\
+ <Key>Return: reset() PopupMenu()	\n\
+ <Key>KP_Enter: reset() PopupMenu()	\n\
+ <Key>space: reset() PopupMenu()	\n\
  Any<BtnDown>:  reset() PopupMenu()";
 
 /****************************************************************

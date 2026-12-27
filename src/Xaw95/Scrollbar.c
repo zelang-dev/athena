@@ -178,9 +178,9 @@ static void ScrollWheel();
 
 static XtActionsRec actions[] = {
 #ifdef ARROW_SCROLLBAR
-	{"HandleThumb",	HandleThumb},
+    {"HandleThumb",	HandleThumb},
 #else
-	{"StartScroll",     StartScroll},
+    {"StartScroll",     StartScroll},
 #endif
 	{"MoveThumb",	MoveThumb},
 	{"NotifyThumb",	NotifyThumb},
@@ -960,7 +960,7 @@ static Boolean SetValues (current, request, desired, args, num_args)
     return redraw;
 }
 
-static void Resize (w)
+static void Resize(w)
     Widget w;
 {
     /* ForgetGravity has taken care of background, but thumb may

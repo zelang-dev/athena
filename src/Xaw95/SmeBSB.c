@@ -650,7 +650,6 @@ Boolean is_left;
  *      Arguments: w - the simple menu widget.
  *      Returns: none.
  */
-
 static void
 CreateGCs(w)
 Widget w;
@@ -687,7 +686,7 @@ Widget w;
     if ( entry->sme.international == True )
         entry->sme_bsb.norm_gray_gc = XtAllocateGC(w, 0, mask_i18n, &values, GCFont, 0 );
     else
-        entry->sme_bsb.norm_gray_gc = XtGetGC(w, mask, &values);
+		entry->sme_bsb.norm_gray_gc = XtGetGC(w, mask, &values);
 
     values.foreground ^= values.background;
     values.background = 0;
@@ -701,7 +700,6 @@ Widget w;
  *      Arguments: w - the simple menu widget.
  *      Returns: none.
  */
-
 static void
 DestroyGCs(w)
 Widget w;

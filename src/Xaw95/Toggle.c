@@ -64,6 +64,9 @@ in this Software without prior written authorization from the X Consortium.
 static char defaultTranslations[] =
     "<EnterWindow>:	    highlight(Always)	\n\
      <LeaveWindow>:	    unhighlight()	\n\
+	 <KeyDown>space: toggle() notify()	\n\
+	 <KeyDown>Return: toggle() notify()	\n\
+	 <KeyDown>KP_Enter: toggle() notify()	\n\
      <Btn1Down>,<Btn1Up>:   toggle() notify()";
 
 #define offset(field) XtOffsetOf(ToggleRec, field)

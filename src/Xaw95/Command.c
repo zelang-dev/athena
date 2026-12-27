@@ -94,6 +94,10 @@ static char defaultTranslations[] =
      <Key>KP_End:	FocusEnd()		\n\
      <Key>KP_Up:	FocusPreviousGroup()	\n\
      <Key>KP_Down:	FocusNextGroup()	\n\
+	 <KeyDown>Return: 	set()	\n\
+	 <KeyUp>Return: 	notify() unset()	\n\
+	 <KeyDown>KP_Enter: set()	\n\
+	 <KeyUp>KP_Enter: 	notify() unset()	\n\
      <KeyDown>space:	set()			\n\
      <KeyUp>space:	notify() unset()	";
 

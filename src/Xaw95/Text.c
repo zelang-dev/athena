@@ -599,6 +599,9 @@ XSetWindowAttributes *attributes;
   TextWidget ctx = (TextWidget)w;
   void _XawTextCheckResize();
 
+  attributes->bit_gravity = NorthWestGravity;
+  *valueMask |= CWBitGravity;
+
   (*textClassRec.core_class.superclass->core_class.realize)
     (w, valueMask, attributes);
 
@@ -2741,8 +2744,11 @@ _Xaw3dDrawShadowSurroundedBox (w, event, region, xtl, ytl, xbr, ybr, out)
             pt[4].x = xp2s;     pt[4].y = yp2s;
             pt[5].x = xm2s;     pt[5].y = yp2s;
             XFillPolygon (dpy, win, obot, pt, 6, Complex, CoordModeOrigin);
-        }
-    }
+		}
+
+		XFreeGC(dpy, black);
+		XtReleaseGC((Widget)tdw, bgc);
+	}
 }
 
 /* ARGSUSED */
@@ -2785,12 +2791,32 @@ Region region;			/* Unused. */
     XRectangle expose, cursor;
     Boolean need_to_draw;
 
-    if (event->type == Expose) {
-	expose.x = event->xexpose.x;
-	expose.y = event->xexpose.y;
-	expose.width = event->xexpose.width;
-	expose.height = event->xexpose.height;
-    }
+	if (event->type == Expose) {
+		Dimension sw = ctx->text.shadow_width;
+		int ex = event->xexpose.x;
+		int ey = event->xexpose.y;
+		int ew = event->xexpose.width;
+		int eh = event->xexpose.height;
+
+		if (sw > 0 && ex > 2 * sw) {
+			int pad = 2 * sw;
+			ex -= pad;
+			ew += pad;
+			XClearArea(XtDisplay(w), XtWindow(w), ex, ey, pad, eh, False);
+		}
+		if (sw > 0 && ey > 2 * sw) {
+			int pad = 2 * sw;
+			ey -= pad;
+			eh += pad;
+			XClearArea(XtDisplay(w), XtWindow(w), ex, ey, ew, pad, False);
+		}
+
+		expose.x = ex;
+		expose.y = ey;
+		expose.width = ew;
+		expose.height = eh;
+	}
+
     else if (event->type == GraphicsExpose) {
 	expose.x = event->xgraphicsexpose.x;
 	expose.y = event->xgraphicsexpose.y;
@@ -3016,12 +3042,12 @@ Widget w;
  * by the time we are managed (and get this far) we had better
  * have both a source and a sink
  */
-
 static void
 Resize(w)
 Widget w;
 {
   TextWidget ctx = (TextWidget) w;
+  Dimension sw = ctx->text.shadow_width;
 
   PositionVScrollBar(ctx);
   PositionHScrollBar(ctx);
@@ -3031,12 +3057,22 @@ Widget w;
 
   XtVaSetValues( (Widget)ctx->text.threeD, XtNwidth, ctx->core.width,
 		 XtNheight, ctx->core.height, NULL );
+
+  if (XtIsRealized(w) && sw > 0) {
+    /* Clear stale inner border lines left by NorthWestGravity and redraw clean border */
+    XClearArea(XtDisplay(w), XtWindow(w), 0, 0, w->core.width, 2 * sw, False);
+    XClearArea(XtDisplay(w), XtWindow(w), 0, 0, 2 * sw, w->core.height, False);
+    if (w->core.width > 2 * sw)
+      XClearArea(XtDisplay(w), XtWindow(w), w->core.width - 2 * sw, 0, 2 * sw, w->core.height, True);
+    if (w->core.height > 2 * sw)
+      XClearArea(XtDisplay(w), XtWindow(w), 0, w->core.height - 2 * sw, w->core.width, 2 * sw, True);
+    _Xaw3dDrawShadows(w, NULL, NULL, FALSE);
+  }
 }
 
 /*
  * This routine allow the application program to Set attributes.
  */
-
 /*ARGSUSED*/
 static Boolean
 SetValues(current, request, new, args, num_args)
@@ -3214,7 +3250,7 @@ TextWidget ctx;
     struct text_move * offsets = ctx->text.copy_area_offsets;
 
     if (offsets == NULL)
-	(void) printf( "Xaw Text widget %s: empty copy queue\n",
+		ats_debug( "Xaw Text widget %s: empty copy queue\n",
 		       XtName( (Widget) ctx ) );
     else {
 	ctx->text.copy_area_offsets = offsets->next;
@@ -3661,23 +3697,23 @@ TextClassRec textClassRec = {
     /* num_ resource    */      XtNumber(resources),
     /* xrm_class        */      NULLQUARK,
     /* compress_motion  */      TRUE,
-    /* compress_exposure*/      XtExposeGraphicsExpose | XtExposeNoExpose,
-    /* compress_enterleave*/	TRUE,
-    /* visible_interest */      FALSE,
-    /* destroy          */      TextDestroy,
-    /* resize           */      Resize,
-    /* expose           */      ProcessExposeRegion,
-    /* set_values       */      SetValues,
-    /* set_values_hook  */	NULL,
-    /* set_values_almost*/	XtInheritSetValuesAlmost,
-    /* get_values_hook  */	GetValuesHook,
-	/* accept_focus     */      XawAcceptFocus,
-    /* version          */	XtVersion,
-    /* callback_private */      NULL,
-    /* tm_table         */      NULL,    /* set in ClassInitialize */
-    /* query_geometry   */	XtInheritQueryGeometry,
-    /* display_accelerator*/	XtInheritDisplayAccelerator,
-    /* extension	*/	NULL
+	/* compress_exposure  */	XtExposeCompressMultiple,
+	/* compress_enterleave*/	TRUE,
+	/* visible_interest   */	FALSE,
+	/* destroy            */	TextDestroy,
+	/* resize             */	Resize,
+	/* expose             */	ProcessExposeRegion,
+	/* set_values         */	SetValues,
+	/* set_values_hook    */	NULL,
+	/* set_values_almost  */	XtInheritSetValuesAlmost,
+	/* get_values_hook    */	NULL,
+	/* accept_focus       */	XawAcceptFocus,
+	/* version            */	XtVersion,
+	/* callback_private   */	NULL,
+	/* tm_table           */	NULL,
+	/* query_geometry     */	XtInheritQueryGeometry,
+	/* display_accelerator*/	NULL,
+	/* extension          */	NULL
   },
   { /* Simple fields */
     /* change_sensitive	*/	ChangeSensitive

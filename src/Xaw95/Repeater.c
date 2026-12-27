@@ -57,6 +57,12 @@ static void tic();			/* clock timeout */
 static char defaultTranslations[] =
   "<EnterWindow>:     highlight() \n\
    <LeaveWindow>:     unhighlight() \n\
+   <KeyDown>space: 		set() start()	\n\
+   <KeyUp>space: 		stop() unset() 	\n\
+   <KeyDown>Return: 	set() start()	\n\
+   <KeyUp>Return: 		stop() unset()	\n\
+   <KeyDown>KP_Enter: 	set() start()	\n\
+   <KeyUp>KP_Enter:		stop() unset()	\n\
    <Btn1Down>:        set() start() \n\
    <Btn1Up>:          stop() unset() ";
 

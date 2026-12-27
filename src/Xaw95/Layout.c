@@ -44,17 +44,17 @@ static char *DBUG_currentproc, *DBUG_lastproc;
 static int DBUG_level = 0;
 # define DBUG_ENTER(s)        \
     {DBUG_lastproc=DBUG_currentproc;DBUG_currentproc=s;\
-    fprintf(stderr,"begin: (%d) %s\n",++DBUG_level,s);}
+    ats_debug("begin: (%d) %s\n",++DBUG_level,s);}
 # define DBUG_VOID_RETURN \
-    {fprintf(stderr,"end:   (%d) %s\n",DBUG_level--,DBUG_currentproc); \
+    {ats_debug("end:   (%d) %s\n",DBUG_level--,DBUG_currentproc); \
     DBUG_currentproc=DBUG_lastproc;return;}
 # define DBUG_RETURN(f,v) \
-    {fprintf(stderr,"return (%d) %s (",DBUG_level--,DBUG_currentproc); \
-    fprintf(stderr,(f),(v)); \
-    fprintf(stderr,")\n"); DBUG_currentproc=DBUG_lastproc;return (v);}
+    {ats_debug("return (%d) %s (",DBUG_level--,DBUG_currentproc); \
+    ats_debug((f),(v)); \
+    ats_debug(")\n"); DBUG_currentproc=DBUG_lastproc;return (v);}
 # define DBUG_PRINT(f,s)        \
-    {fprintf(stderr,"       (%d) %s:",DBUG_level, DBUG_currentproc); \
-    fprintf(stderr,f,s);fprintf(stderr,"\n");}
+    {ats_debug("       (%d) %s:",DBUG_level, DBUG_currentproc); \
+    ats_debug(f,s);ats_debug("\n");}
 #else
 # define DBUG_ENTER(s)
 # define DBUG_VOID_RETURN return
@@ -136,7 +136,7 @@ LayoutClassRec layoutClassRec = {
     /* set_values_hook    */   NULL,
     /* set_values_almost  */   XtInheritSetValuesAlmost,
     /* get_values_hook    */   NULL,
-	/* accept_focus       */   XawAcceptFocus,
+	/* accept_focus       */   NULL,
     /* version            */   XtVersion,
     /* callback_private   */   NULL,
 #ifdef MOTIF

@@ -76,7 +76,6 @@
 
 
 	/* FileSelect translations & accelerators */
-
 static	char	defaultTrans[] = "#override\
    <Key>Page_Up:	FileScroll(pgup)\n\
    <Key>KP_Page_Up:	FileScroll(pgup)\n\
@@ -89,14 +88,11 @@ static	char	defaultTrans[] = "#override\
    <Key>Home:		FileScroll(home)\n\
    <Key>KP_Home:	FileScroll(home)\n\
    <Key>End:		FileScroll(end)\n\
-   <Key>KP_End:		FileScroll(end)\n\
-   <Key>Tab:		FileExpand()\n\
-   <Key>KP_Tab:		FileExpand()";
+   <Key>KP_End:		FileScroll(end)";
 static	XtAccelerators	accelTbl;
 
 
 	/* Open button accelerators */
-
 static	char	openAccelerators[] = "#override\
 	<Key>Return:	set() notify() unset()\n\
 	<Key>Linefeed:	set() notify() unset()";
@@ -104,7 +100,6 @@ static	XtAccelerators	openAccelTbl;
 
 
 	/* Cancel button accelerators */
-
 static	char	cancelAccelerators[] = "#override\
 	<Key>Escape:	set() notify() unset()	";
 static	XtAccelerators	cancelAccelTbl;
@@ -112,21 +107,17 @@ static	XtAccelerators	cancelAccelTbl;
 
 	/* transations to add to directory name widget */
 	/* TODO: filename completion per keystroke */
-
 static	char	dirTrans[] =
 "    <Key>Return:	__FileSelectDir()\n\
-     <Key>Linefeed:	__FileSelectDir()\n\
-     <Key>Tab:		__FileSelectDir()";
+     <Key>Linefeed:	__FileSelectDir()";
 static	XtTranslations	dirTransTbl;
 
 
 
 	/* transations to add to filter widget */
-
 static	char	filterTrans[] =
 "    <Key>Return:	__FileSelectFilter()\n\
-     <Key>Linefeed:	__FileSelectFilter()\n\
-     <Key>Tab:		__FileSelectFilter()";
+     <Key>Linefeed:	__FileSelectFilter()";
 static	XtTranslations	filterTransTbl;
 
 
@@ -235,7 +226,7 @@ FileSelectClassRec fileSelectClassRec = {
 		/* set_values_hook	*/	NULL,
 		/* set_values_almost*/	XtInheritSetValuesAlmost,
 		/* get_values_hook	*/	NULL,
-		/* accept_focus	*/	XawAcceptFocus,
+		/* accept_focus	*/	NULL,
 		/* version		*/	XtVersion,
 		/* callback_private	*/	NULL,
 		/* tm_table		*/	defaultTrans,
@@ -594,6 +585,12 @@ static void FileSelectInit(Widget request, Widget new, ArgList args, Cardinal *n
 	XtOverrideTranslations(fw->fileSelect.filterText, filterTransTbl);
 
 	FileSelectSet(new, "./", "*", "");
+	XawFocusInstall(fw->fileSelect.dirButton, False);
+	XawFocusInstall(fw->fileSelect.upButton, False);
+	XawFocusInstall(fw->fileSelect.newButton, False);
+	XawFocusInstall(fw->fileSelect.rescanButton, False);
+	XawFocusInstall(fw->fileSelect.openButton, False);
+	XawFocusInstall(fw->fileSelect.cancelButton, False);
 }
 
 static void freeFileNames(FileSelectWidget fw) {
@@ -1084,6 +1081,7 @@ static Widget makeTextField(char *name, Widget parent) {
 		XtNresizable, True, XtNresize, XawtextResizeWidth, XtNeditable, True,
 		XtNdisplayCaret, False, XtNbackground, 0xFFFFFF, 0);
 	TextFieldAutoFocus(text);
+	XawFocusInstall(text, False);
 	return text;
 }
 

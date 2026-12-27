@@ -102,6 +102,7 @@ static char search_text_trans[] =
    Shift<Key>Return:       DoSearchAction() SetField(Replace) \n\
    Ctrl<Key>q,<Key>Tab:    insert-char()    \n\
    Ctrl<Key>c:             PopdownSearchAction() \n\
+   Shift<Key>Tab: 		   DoSearchAction() SetField(Replace) \n\
    <Btn1Down>:             select-start() SetField(Search) \n\
    <Key>Tab:               DoSearchAction() SetField(Replace)";
 
@@ -110,6 +111,7 @@ static char rep_text_trans[] =
    Shift<Key>Return:       SetField(Search) \n\
    Ctrl<Key>q,<Key>Tab:    insert-char()     \n\
    Ctrl<Key>c:             PopdownSearchAction() \n\
+   Shift<Key>Tab: 		   SetField(Search) \n\
    <Btn1Down>:             select-start() DoSearchAction() SetField(Replace)\n\
    <Key>Tab:               SetField(Search)";
 
