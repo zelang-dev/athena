@@ -34,7 +34,18 @@ in this Software without prior written authorization from the X Consortium.
 
 #include <Xaw95/Traversal.h>
 
-
+#ifndef trace
+#ifdef	USE_DEBUG
+#	include <stdio.h>
+#	define Statement(s) do {	\
+			s	\
+		}	while (0)
+#	define trace	Statement(printf("%s:%d Trace \n", __FILE__, __LINE__);)
+#else
+#	define trace
+#endif
+#endif
+extern void ats_debug(const char *format, ...);
 
 	/* Class method which may be added to any widget class that
 	 * will accept focus.  Accepts focus any time the widget

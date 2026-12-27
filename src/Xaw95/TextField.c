@@ -404,8 +404,12 @@ static void Redisplay(Widget aw, XExposeEvent *event, Region region) {
 		return;
 
 	Draw(w);
-	if (XtIsRealized(aw) && w->core.width > 2 && w->core.height > 2) {
-		GC border_gc = (w->text.DisplayCursor && w->text.focusGC) ? w->text.focusGC : w->text.eraseGC;
+	if (w->core.width > 2 && w->core.height > 2) {
+		Window focus_win = None;
+		int revert_to = RevertToNone;
+		XGetInputFocus(XtDisplay(aw), &focus_win, &revert_to);
+		Boolean has_focus = (focus_win == XtWindow(aw));
+		GC border_gc = (has_focus && w->text.focusGC) ? w->text.focusGC : w->text.eraseGC;
 		if (border_gc) {
 			XDrawRectangle(XtDisplay(aw), XtWindow(aw), border_gc,
 				0, 0, (unsigned int)(w->core.width - 1), (unsigned int)(w->core.height - 1));
@@ -440,9 +444,7 @@ static Boolean SetValues(Widget current, Widget request, Widget reply,
 		SetString(new, new->text.DefaultString);
 		new->text.HighlightStart = new->text.HighlightEnd = -1;
 		new->text.CursorPos = new->text.TextLen;
-#ifdef USE_DEBUG
-		fprintf(stderr, "SetValues: %s\n", new->text.DefaultString);
-#endif
+		ats_debug("SetValues: %s\n", new->text.DefaultString);
 	}
 
 	return redraw;
@@ -524,9 +526,7 @@ TextInsert(TextFieldWidget w, char *buf, int len) {
 				i = len;
 			w->text.TextAlloc += i + 1;
 			w->text.Text = XtRealloc(w->text.Text, w->text.TextAlloc);
-#ifdef USE_DEBUG
-			fprintf(stderr, "TextInsert: Alloced new space: %d bytes\n", w->text.TextAlloc);
-#endif
+			ats_debug("TextInsert: Alloced new space: %d bytes\n", w->text.TextAlloc);
 		}
 		if (regular_copy) {
 			for (i = w->text.TextLen - 1; i >= w->text.CursorPos; i--)
@@ -1033,10 +1033,7 @@ ExtendStart(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 		w->text.HighlightEnd = pos;
 	}
 	w->text.CursorPos = pos;
-#ifdef USE_DEBUG
-	fprintf(stderr, "ExtendStart: %d - %d\n", w->text.HighlightStart,
-		w->text.HighlightEnd);
-#endif
+	ats_debug("ExtendStart: %d - %d\n", w->text.HighlightStart,	w->text.HighlightEnd);
 	DrawHighlight(w);
 	DrawCursor(w);
 }
@@ -1076,10 +1073,8 @@ ExtendHighlight(TextFieldWidget w) {
 		w->text.HighlightEnd = pos;
 	}
 	w->text.CursorPos = pos;
-#ifdef USE_DEBUG
-	fprintf(stderr, "Highlighting: x=%d pos=%d  %d - %d\n", x, pos, w->text.HighlightStart,
-		w->text.HighlightEnd);
-#endif
+	ats_debug("Highlighting: x=%d pos=%d  %d - %d\n", x, pos,
+		w->text.HighlightStart, w->text.HighlightEnd);
 	if (PositionCursor(w))
 		DrawTextReposition(w);
 	DrawHighlight(w);
@@ -1217,19 +1212,15 @@ RequestSelection(Widget aw, XtPointer client, Atom *selection, Atom *type,
 	TextFieldWidget w = (TextFieldWidget)aw;
 
 	if ((value == NULL) || (*length == 0)) {
-#ifdef USE_DEBUG
-		fprintf(stderr, "RequestSelection: no selection\n");
-#endif
+		ats_debug("RequestSelection: no selection\n");
 	} else {
 		int savex;
 
 		ClearHighlight(w);
 		savex = w->text.OldCursorX;
 		w->text.CursorPos = (intptr_t)client;
-#ifdef USE_DEBUG
-		fprintf(stderr, "RequestSelection: inserting %s length=%d at pos: %d\n",
+		ats_debug("RequestSelection: inserting %s length=%d at pos: %d\n",
 			(char *)value, (int)(*length), w->text.CursorPos);
-#endif
 		TextInsert(w, (char *)value, (int)(*length));
 		w->text.OldCursorX = savex;
 		Draw(w);
@@ -1246,9 +1237,7 @@ InsertSelection(Widget aw, XEvent *event, String *params, Cardinal *num_params) 
 		return;
 
 	pos = TextPixelToPos(w, event->xbutton.x);
-#ifdef USE_DEBUG
-	fprintf(stderr, "InsertSelection: event at pos: %d\n", pos);
-#endif
+	ats_debug("InsertSelection: event at pos: %d\n", pos);
 	XtGetSelectionValue(aw, XA_PRIMARY, XA_STRING,
 		RequestSelection,
 		(XtPointer)pos, event->xbutton.time);
@@ -1435,10 +1424,8 @@ DrawTextReposition(TextFieldWidget w) {
 		return;
 
 	if (width > 0) {
-#ifdef USE_DEBUG
-		fprintf(stderr, "Reposition: xoff=%d old=%d src=%d dest=%d width=%d refresh %d-%d\n",
+		ats_debug("Reposition: xoff=%d old=%d src=%d dest=%d width=%d refresh %d-%d\n",
 			w->text.XOffset, w->text.OldXOffset, xsrc, xdest, width, start, end);
-#endif
 		XCopyArea(XtDisplay(w), XtWindow(w), XtWindow(w),
 			w->text.drawGC,
 			w->text.Margin + xsrc, 0,
@@ -1473,9 +1460,7 @@ DrawTextWithCopyArea(TextFieldWidget w) {
 			w->text.Margin + xsrc, 0,
 			(unsigned int)width, (unsigned int)w->core.height,
 			w->text.Margin + xdest, 0);
-#ifdef USE_DEBUG
-		fprintf(stderr, "DrawInsert: x=%d xsrc=%d xdest=%d width=%d\n", x, xsrc, xdest, width);
-#endif
+		ats_debug("DrawInsert: x=%d xsrc=%d xdest=%d width=%d\n", x, xsrc, xdest, width);
 	} else {
 
 	  /*
@@ -1491,9 +1476,7 @@ DrawTextWithCopyArea(TextFieldWidget w) {
 			w->text.Margin + xsrc, 0,
 			(unsigned int)width, (unsigned int)w->core.height,
 			w->text.Margin + xdest, 0);
-#ifdef USE_DEBUG
-		fprintf(stderr, "DrawInsert: x=%d xsrc=%d xdest=%d width=%d\n", x, xsrc, xdest, width);
-#endif
+		ats_debug("DrawInsert: x=%d xsrc=%d xdest=%d width=%d\n", x, xsrc, xdest, width);
 	}
 	DrawTextRange(w, w->text.FastInsertCursorStart,
 		w->text.FastInsertCursorStart + w->text.FastInsertTextLen);

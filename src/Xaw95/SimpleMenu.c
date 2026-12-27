@@ -105,7 +105,15 @@ static char defaultTranslations[] =
     "<EnterWindow>:     highlight()             \n\
      <LeaveWindow>:     unhighlight()           \n\
      <BtnMotion>:       highlight()             \n\
-     <BtnUp>:           MenuPopdown() notify() unhighlight()";
+     <BtnUp>:           MenuPopdown() notify() unhighlight()\n\
+     <Key>Down:         next-entry()            \n\
+     <Key>KP_Down:      next-entry()            \n\
+     <Key>Up:           prev-entry()            \n\
+     <Key>KP_Up:        prev-entry()            \n\
+     <Key>Return:       MenuPopdown() notify() unhighlight()\n\
+     <Key>KP_Enter:     MenuPopdown() notify() unhighlight()\n\
+     <Key>space:        MenuPopdown() notify() unhighlight()\n\
+     <Key>Escape:       MenuPopdown() unhighlight()";
 
 /*
  * Semi Public function definitions.
@@ -115,6 +123,9 @@ static void Redisplay(), Realize(), Resize(), ChangeManaged();
 static void Initialize(), ClassInitialize(), ClassPartInitialize();
 static Boolean SetValues(), SetValuesHook();
 static XtGeometryResult GeometryManager();
+
+static void Highlight(), Unhighlight(), Notify(), PositionMenuAction();
+static void NextEntry(), PrevEntry();
 
 /*
  * Action Routine Definitions
@@ -138,6 +149,8 @@ static XtActionsRec actionsList[] =
   {"notify",            Notify},
   {"highlight",         Highlight},
   {"unhighlight",       Unhighlight},
+  {"next-entry",        NextEntry},
+  {"prev-entry",        PrevEntry},
 };
 
 static CompositeClassExtensionRec extension_rec = {
@@ -920,6 +933,60 @@ Cardinal * num_params;
 
     class = (SmeObjectClass) entry->object.widget_class;
     (class->sme_class.notify)( (Widget) entry );
+}
+static void
+StepEntry(Widget w, int dir) {
+	SimpleMenuWidget smw = (SimpleMenuWidget)w;
+	SmeObject *children = (SmeObject *)smw->composite.children;
+	int nc = (int)smw->composite.num_children;
+	int cur = -1, i, step;
+
+	if (!XtIsSensitive(w) || nc <= 0) return;
+
+	for (i = 0; i < nc; i++) {
+		if (children[i] == smw->simple_menu.entry_set) {
+			cur = i;
+			break;
+		}
+	}
+
+	for (step = 1; step <= nc; step++) {
+		int idx;
+		if (cur < 0)
+			idx = (dir > 0) ? (step - 1) : (nc - step);
+		else
+			idx = (cur + dir * step + nc * step) % nc;
+
+		SmeObject cand = children[idx];
+		SmeObjectClass cls = (SmeObjectClass)cand->object.widget_class;
+		if ((Widget)cand == smw->simple_menu.threeD) continue;
+		if (!XtIsManaged((Widget)cand)) continue;
+		if (cand == smw->simple_menu.label) continue;
+		if (!XtIsSensitive((Widget)cand)) continue;
+		/* Skip separator lines (SmeLine has NULL highlight) */
+		if (cls->sme_class.highlight == NULL) continue;
+
+		if (cand != smw->simple_menu.entry_set) {
+			Unhighlight(w, NULL, NULL, NULL);
+			smw->simple_menu.entry_set = cand;
+			(cls->sme_class.highlight)((Widget)cand);
+		}
+		return;
+		}
+}
+
+/* ARGSUSED */
+static void
+NextEntry(Widget w, XEvent *event, String *params, Cardinal *num_params) {
+	(void)event; (void)params; (void)num_params;
+	StepEntry(w, 1);
+}
+
+/* ARGSUSED */
+static void
+PrevEntry(Widget w, XEvent *event, String *params, Cardinal *num_params) {
+	(void)event; (void)params; (void)num_params;
+	StepEntry(w, -1);
 }
 
 /************************************************************

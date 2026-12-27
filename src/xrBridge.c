@@ -320,6 +320,24 @@ static void xr_slider_input(Widget w, XtPointer client, XtPointer call) {
 			st->dragging = true;
 			xr_slider_update_pos(w, st, ev->xbutton.x, ev->xbutton.y);
 		}
+	} else if (ev->type == KeyPress) {
+		KeySym ks = XLookupKeysym(&ev->xkey, 0);
+		double delta = 0.0;
+		if (ks == XK_Right || ks == XK_KP_Right || ks == XK_Up || ks == XK_KP_Up)
+			delta = 0.05;
+		else if (ks == XK_Left || ks == XK_KP_Left || ks == XK_Down || ks == XK_KP_Down)
+			delta = -0.05;
+		if (delta != 0.0) {
+			double v = st->value + delta;
+			if (v < 0.0) v = 0.0;
+			if (v > 1.0) v = 1.0;
+			if (v != st->value) {
+				st->value = v;
+				XRenderCanvasRedraw(w);
+				if (st->cb)
+					st->cb(w, st->cb_data, (XtPointer)(intptr_t)(st->value * 100.0));
+			}
+		}
 	} else if (ev->type == MotionNotify && st->dragging) {
 		xr_slider_update_pos(w, st, ev->xmotion.x, ev->xmotion.y);
 	} else if (ev->type == ButtonRelease && ev->xbutton.button == Button1) {
@@ -582,6 +600,7 @@ ats_wnd xr_create_spinner(ats_wnd on, int min, int max, int step,
 		NULL);
 	TextFieldAutoFocus(st->field);
 	ats_clipboard_bind(st->field);
+	XawFocusInstall(st->field, False);
 
 	st->btn_box = XtVaCreateManagedWidget("spinnerBtns", xrCanvasWidgetClass, st->container,
 		XtNwidth, 18,
@@ -699,7 +718,7 @@ static void xr_animator_input(Widget w, XtPointer client, XtPointer call) {
 	XEvent *ev = cbs ? cbs->event : NULL;
 	if (!st || !ev) return;
 
-	if (ev->type == ButtonPress && ev->xbutton.button == Button1) {
+	if (ev->type == ButtonPress) {
 		Widget shell = w;
 		while (shell && !XtIsShell(shell))
 			shell = XtParent(shell);
@@ -707,6 +726,43 @@ static void xr_animator_input(Widget w, XtPointer client, XtPointer call) {
 			XtSetKeyboardFocus(shell, w);
 		if (XtIsRealized(w))
 			XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
+
+		if (ev->xbutton.button == Button2 ||
+			(ev->xbutton.button == Button1 && (ev->xbutton.state & ShiftMask))) {
+			/* Toggle continuous play / stop */
+			if (st->playing) {
+				st->playing = false;
+				if (st->timer) {
+					XtRemoveTimeOut(st->timer);
+					st->timer = 0;
+				}
+			} else {
+				st->playing = true;
+				st->timer = XtAppAddTimeOut(XtWidgetToApplicationContext(w),
+					33, xr_animator_tick, st);
+			}
+		} else if (ev->xbutton.button == Button1) {
+			/* If playing, stop; otherwise advance a single frame */
+			if (st->playing) {
+				st->playing = false;
+				if (st->timer) {
+					XtRemoveTimeOut(st->timer);
+					st->timer = 0;
+				}
+			} else {
+				st->frame = (st->frame + 1) % 100;
+				XRenderCanvasRedraw(w);
+			}
+		} else if (ev->xbutton.button == Button3) {
+			/* Stop and step backward one frame */
+			st->playing = false;
+			if (st->timer) {
+				XtRemoveTimeOut(st->timer);
+				st->timer = 0;
+			}
+			st->frame = (st->frame + 99) % 100;
+			XRenderCanvasRedraw(w);
+		}
 		return;
 	}
 
@@ -841,15 +897,14 @@ static void xr_tabs_relayout_bar(xr_tabs_state *st) {
 	if (avail_w < 120)
 		avail_w = 640;
 
-	int row_h = 25;
-	int hspace = 2;
-	int vspace = 2;
+	int row_h = 24;
+	int hspace = 1;
 	int row_of[MAX_XR_TABS] = {0};
 	int x_of[MAX_XR_TABS] = {0};
 	int w_of[MAX_XR_TABS] = {0};
 	int cur_x = 2;
 	int rows = 1;
-	int i;
+	int i, r;
 
 	/* 1. Compute natural row wrapping */
 	for (i = 0; i < st->count; i++) {
@@ -866,9 +921,12 @@ static void xr_tabs_relayout_bar(xr_tabs_state *st) {
 		cur_x += bw + hspace;
 	}
 
-	/* 2. Shuffle active tab's row to the bottom (front) row */
+	/* 2. Shuffle active tab's row to the front (bottom) row and stack rows with 0px gap */
 	int active_row = (st->active_idx >= 0 && st->active_idx < st->count) ? row_of[st->active_idx] : (rows - 1);
-	int bar_h = rows * row_h + (rows > 1 ? (rows - 1) * vspace : 0) + 2;
+	int overlap = (rows > 1) ? 2 : 0;
+	int step_y = row_h - overlap;
+	int bar_h = row_h + (rows - 1) * step_y;
+	int vis_row_of[MAX_XR_TABS] = {0};
 
 	XtVaSetValues(st->tab_bar, XtNwidth, avail_w, XtNheight, (Dimension)bar_h, NULL);
 
@@ -881,20 +939,33 @@ static void xr_tabs_relayout_bar(xr_tabs_state *st) {
 			else if (row_of[i] > active_row)
 				visual_row = row_of[i] - 1;
 		}
+		vis_row_of[i] = visual_row;
 
 		bool is_active = (i == st->active_idx);
-		int y_pos = 2 + visual_row * (row_h + vspace) + (is_active ? 0 : 3);
-		int h_btn = is_active ? row_h : (row_h - 3);
+		int y_pos = visual_row * step_y + (is_active ? 0 : 2);
+		int h_btn = is_active ? row_h : (row_h - 2);
 
 		if (XtIsRealized(st->buttons[i])) {
 			XtConfigureWidget(st->buttons[i], (Position)x_of[i], (Position)y_pos,
 				(Dimension)w_of[i], (Dimension)h_btn, 0);
-			if (is_active)
-				XRaiseWindow(XtDisplay(st->buttons[i]), XtWindow(st->buttons[i]));
 		} else {
 			XtVaSetValues(st->buttons[i], XtNx, x_of[i], XtNy, y_pos,
 				XtNwidth, w_of[i], XtNheight, h_btn, NULL);
 		}
+	}
+
+	/* 3. Raise rows back-to-front so lower rows overlap upper rows cleanly, active tab on top */
+	for (r = 0; r < rows; r++) {
+		for (i = 0; i < st->count; i++) {
+			if (st->buttons[i] && XtIsRealized(st->buttons[i]) &&
+				vis_row_of[i] == r && i != st->active_idx) {
+				XRaiseWindow(XtDisplay(st->buttons[i]), XtWindow(st->buttons[i]));
+			}
+		}
+	}
+	if (st->active_idx >= 0 && st->active_idx < st->count &&
+		st->buttons[st->active_idx] && XtIsRealized(st->buttons[st->active_idx])) {
+		XRaiseWindow(XtDisplay(st->buttons[st->active_idx]), XtWindow(st->buttons[st->active_idx]));
 	}
 
 	if (st->root_grid && !st->is_tabbing_only) {
@@ -1004,12 +1075,15 @@ static void xr_tabs_select(xr_tabs_state *st, int idx) {
 					Widget top = st->root_grid;
 					while (top && !XtIsShell(top))
 						top = XtParent(top);
-					if (focus_w && top) {
-						XtSetKeyboardFocus(top, focus_w);
-						if (XtIsRealized(focus_w))
-							XSetInputFocus(XtDisplay(focus_w), XtWindow(focus_w), RevertToParent, CurrentTime);
-					} else if (top) {
-						XtSetKeyboardFocus(top, None);
+					bool tab_has_focus = (st->buttons[idx] &&
+						(XRenderCanvasGetStateFlags(st->buttons[idx]) & XRENDER_STATE_FOCUSED));
+					if (!tab_has_focus) {
+						Time tm = CurrentTime;
+						if (focus_w && XtCallAcceptFocus(focus_w, &tm)) {
+							/* AcceptFocus set XtSetKeyboardFocus + XSetInputFocus + widget caret */
+						} else if (top) {
+							XtSetKeyboardFocus(top, None);
+						}
 					}
 				} else {
 					XtUnmapWidget(st->pages[i]);
@@ -1234,6 +1308,43 @@ static void xr_tab_btn_expose(Widget w, XtPointer client, XtPointer call) {
 		XrSetColorRGBA(ctx, 15, 23, 42, 255);
 		XrDrawText(ctx, tx, ty, label, len);
 	}
+
+	xr_draw_focus_ring(w);
+}
+
+static void xr_tab_btn_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_tabs_state *st = (xr_tabs_state *)client;
+	if (!st || !ev || ev->type != KeyPress) return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	int i, idx = -1;
+	for (i = 0; i < st->count; i++) {
+		if (st->buttons[i] == w) { idx = i; break; }
+	}
+	if (idx < 0) return;
+
+	if (ks == XK_Right || ks == XK_KP_Right || ks == XK_Left || ks == XK_KP_Left) {
+		int dir = (ks == XK_Right || ks == XK_KP_Right) ? 1 : -1;
+		int next = (idx + dir + st->count) % st->count;
+		xr_tabs_select(st, next);
+		if (st->buttons[next] && XtIsRealized(st->buttons[next])) {
+			Time tm = ev->xkey.time;
+			XtCallAcceptFocus(st->buttons[next], &tm);
+		}
+		if (cont) *cont = False;
+	} else if (ks == XK_Tab && !(ev->xkey.state & ShiftMask)) {
+		if (!st->is_tabbing_only && st->active_idx >= 0 && st->active_idx < st->count) {
+			Time tm = ev->xkey.time;
+			Widget page = st->pages[st->active_idx];
+			if (page) {
+				if (XtIsComposite(page))
+					XawFocusNext(page, tm);
+				else
+					XawFocusNext(w, tm);
+				if (cont) *cont = False;
+			}
+		}
+	}
 }
 
 static Widget xr_tabs_add_button(xr_tabs_state *st, const char *title, int slot) {
@@ -1258,6 +1369,7 @@ static Widget xr_tabs_add_button(xr_tabs_state *st, const char *title, int slot)
 	XtAddCallback(btn, XtNexposeCallback, xr_tab_btn_expose, st);
 	XtAddCallback(btn, XtNcallback, xr_tab_btn_cb, st);
 	XtAddEventHandler(btn, ButtonPressMask, False, xr_tabs_wheel_eh, st);
+	XtAddEventHandler(btn, KeyPressMask, False, xr_tab_btn_key_eh, st);
 
 	st->buttons[idx] = btn;
 	st->titles[idx] = strdup(title ? title : "");
@@ -1266,6 +1378,19 @@ static Widget xr_tabs_add_button(xr_tabs_state *st, const char *title, int slot)
 
 	xr_tabs_relayout_bar(st);
 	return btn;
+}
+
+static void xr_tab_bar_expose(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	(void)client; (void)cont;
+	if (!ev || ev->type != Expose || !XtIsRealized(w)) return;
+	Dimension width = 0, height = 0;
+	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
+	if (width > 0 && height > 0) {
+		Display *dpy = XtDisplay(w);
+		Window win = XtWindow(w);
+		XSetForeground(dpy, DefaultGCOfScreen(XtScreen(w)), xr_alloc_color(w, "#94A3B8"));
+		XDrawLine(dpy, win, DefaultGCOfScreen(XtScreen(w)), 0, (int)height - 1, (int)width - 1, (int)height - 1);
+	}
 }
 
 ats_wnd xr_create_tabs(Widget parent, int row) {
@@ -1302,6 +1427,7 @@ ats_wnd xr_create_tabs(Widget parent, int row) {
 	XtAddEventHandler(st->page_area, StructureNotifyMask, False, xr_tabs_resize_eh, st);
 	XtAddCallback(st->page_area, XtNdestroyCallback, xr_tabs_destroy, st);
 	XtAddEventHandler(st->tab_bar, ButtonPressMask, False, xr_tabs_wheel_eh, st);
+	XtAddEventHandler(st->tab_bar, ExposureMask, False, xr_tab_bar_expose, st);
 	return st->page_area;
 }
 
@@ -1850,6 +1976,7 @@ ats_wnd xr_create_combo(ats_wnd on, char **data, int datasize,
 		XtNright, XawChainRight,
 		NULL);
 	TextFieldAutoFocus(st->field);
+	XawFocusInstall(st->field, False);
 	ats_clipboard_bind(st->field);
 	XtAddCallback(st->field, XtNactivateCallback, xr_combo_field_activate, st);
 	XtAddEventHandler(st->field, ButtonPressMask | KeyPressMask, False, xr_combo_field_input_eh, st);
@@ -2413,6 +2540,14 @@ void ats_xr_gradient_fill(ats_wnd canvas, int x, int y, int w, int h, const char
 
 /* --- 5. Richtext (Editable AsciiText with White Surface) --- */
 
+static void xr_richtext_click_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	(void)client; (void)cont;
+	if (ev && ev->type == ButtonPress && ev->xbutton.button == Button1) {
+		Time tm = ev->xbutton.time;
+		XtCallAcceptFocus(w, &tm);
+	}
+}
+
 ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 	Widget w = XtVaCreateManagedWidget("Richtext", asciiTextWidgetClass, on,
 		XtNeditType, XawtextEdit,
@@ -2424,6 +2559,8 @@ ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 		XtNbackground, 0xFFFFFF,
 		NULL);
 	ats_clipboard_bind(w);
+	XawFocusInstall(w, False);
+	XtAddEventHandler(w, ButtonPressMask, False, xr_richtext_click_eh, NULL);
 	return w;
 }
 
@@ -2566,6 +2703,8 @@ static void xr_menubtn_expose(Widget w, XtPointer client, XtPointer call) {
 			XrFillRect(ctx, tx + pre_w, ty + 2, (unsigned int)char_w, 1);
 		}
 	}
+
+	xr_draw_focus_ring(w);
 }
 
 static void xr_menubar_close_all(xr_menubar_state *st) {
@@ -2577,6 +2716,11 @@ static void xr_menubar_close_all(xr_menubar_state *st) {
 		XtUngrabPointer(st->shells[prev], CurrentTime);
 		XtPopdown(st->shells[prev]);
 		xr_menubar_redraw_buttons(st);
+	}
+
+	if (prev >= 0 && prev < st->count && st->buttons[prev]) {
+		Time tm = CurrentTime;
+		XtCallAcceptFocus(st->buttons[prev], &tm);
 	}
 }
 
@@ -2622,6 +2766,8 @@ static void xr_menubar_popup_menu(xr_menubar_state *st, int idx) {
 	XtGrabPointer(shell, True,
 		ButtonPressMask | ButtonReleaseMask | EnterWindowMask | LeaveWindowMask | PointerMotionMask,
 		GrabModeAsync, GrabModeAsync, None, None, CurrentTime);
+	XtSetKeyboardFocus(st->top_shell, shell);
+	XSetInputFocus(XtDisplay(shell), XtWindow(shell), RevertToParent, CurrentTime);XtCallActionProc(shell, "next-entry", NULL, NULL, 0);
 }
 
 static void xr_menu_shell_popdown_cb(Widget w, XtPointer client, XtPointer call) {
@@ -2685,6 +2831,8 @@ static void xr_menu_shell_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean
 	KeySym ks = XLookupKeysym(&ev->xkey, 0);
 	if (ks == XK_Escape) {
 		xr_menubar_close_all(st);
+		st->is_activated = false;
+		st->open_idx = -1;
 		if (cont) *cont = False;
 		return;
 	}
@@ -2700,6 +2848,7 @@ static void xr_menu_shell_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean
 
 	int next_idx = (st->open_idx + dir + st->count) % st->count;
 	xr_menubar_popup_menu(st, next_idx);
+	XtCallActionProc(st->shells[next_idx], "next-entry", NULL, NULL, 0);
 	if (cont) *cont = False;
 }
 
@@ -2775,11 +2924,25 @@ static void xr_menubar_alt_key_eh(Widget w, XtPointer client, XEvent *ev, Boolea
 	if (!st || !ev || ev->type != KeyPress || st->count <= 0)
 		return;
 
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+
+	/* F10 toggles menu bar activation (opens first menu or closes active menu) */
+	if (ks == XK_F10) {
+		if (st->is_activated) {
+			xr_menubar_close_all(st);
+		} else if (st->buttons[0] && XtIsRealized(st->buttons[0])) {
+			Time tm = ev->xkey.time;
+			XtCallAcceptFocus(st->buttons[0], &tm);
+			xr_menubar_popup_menu(st, 0);
+		}
+		if (cont) *cont = False;
+		return;
+	}
+
 	/* Mod1Mask is Alt on X11; ignore if Ctrl is also held */
 	if (!(ev->xkey.state & Mod1Mask) || (ev->xkey.state & ControlMask))
 		return;
 
-	KeySym ks = XLookupKeysym(&ev->xkey, 0);
 	if (ks >= XK_A && ks <= XK_Z)
 		ks = (KeySym)(ks - XK_A + XK_a);
 
@@ -2841,6 +3004,37 @@ ats_wnd xr_create_menubar(ats_wnd parent) {
 	return bar;
 }
 
+static void xr_menubtn_key_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	xr_menubar_state *st = (xr_menubar_state *)client;
+	if (!st || !ev || ev->type != KeyPress) return;
+
+	int i, idx = -1;
+	for (i = 0; i < st->count; i++) {
+		if (st->buttons[i] == w) { idx = i; break; }
+	}
+	if (idx < 0) return;
+
+	KeySym ks = XLookupKeysym(&ev->xkey, 0);
+	if (ks == XK_Right || ks == XK_KP_Right || ks == XK_Left || ks == XK_KP_Left) {
+		int dir = (ks == XK_Right || ks == XK_KP_Right) ? 1 : -1;
+		int next = (idx + dir + st->count) % st->count;
+		if (st->is_activated) {
+			xr_menubar_popup_menu(st, next);
+		}
+		if (st->buttons[next] && XtIsRealized(st->buttons[next])) {
+			Time tm = ev->xkey.time;
+			XtCallAcceptFocus(st->buttons[next], &tm);
+		}
+		if (cont) *cont = False;
+	} else if (ks == XK_Down || ks == XK_KP_Down || ks == XK_Return || ks == XK_KP_Enter || ks == XK_space) {
+		xr_menubar_popup_menu(st, idx);
+		if (cont) *cont = False;
+	} else if (ks == XK_Escape && st->is_activated) {
+		xr_menubar_close_all(st);
+		if (cont) *cont = False;
+	}
+}
+
 ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *menu_name, Widget *out_shell) {
 	Pixel white = xr_alloc_color(menubar, "#FFFFFF");
 	xr_menubar_state *st = xr_menubar_get_state(menubar);
@@ -2873,6 +3067,7 @@ ats_wnd xr_create_menubutton(ats_wnd menubar, const char *label, const char *men
 		XtNbackground, white,
 		NULL);
 	XtAddCallback(btn, XtNexposeCallback, xr_menubtn_expose, st);
+	XtAddEventHandler(btn, KeyPressMask, False, xr_menubtn_key_eh, st);
 
 	Widget shell = XtVaCreatePopupShell(menu_name,
 		simpleMenuWidgetClass, btn,

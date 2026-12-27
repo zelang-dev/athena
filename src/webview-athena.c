@@ -84,17 +84,6 @@ WEBVIEW_API int webview_run(const char *title, const char *url, int width, int h
 	return 0;
 }
 
-WEBVIEW_API void webview_debug(const char *format, ...) {
-#ifdef USE_DEBUG
-	char buf[(1024 * 16)] = {0};
-	va_list ap;
-	va_start(ap, format);
-	vsnprintf(buf, sizeof(buf) - 1, format, ap);
-	webview_print_log(buf);
-	va_end(ap);
-#endif
-}
-
 static int webview_js_encode(const char *s, char *esc, size_t n) {
 	int r = 1; /* At least one byte for trailing zero */
 	for (; *s; s++) {
@@ -133,9 +122,4 @@ WEBVIEW_API int webview_inject_css(webview_t *w, const char *css) {
 	return r;
 }
 
-FORCEINLINE void webview_print_log(const char *s) {
-#ifdef USE_DEBUG
-	fprintf(stderr, "%s\n", s);
-#endif
-}
 #endif

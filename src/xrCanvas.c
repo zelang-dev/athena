@@ -549,7 +549,6 @@ static Boolean IsInteractiveCanvas(Widget w) {
 	if (nm && (strcmp(nm, "menubarSep") == 0 ||
 		strcmp(nm, "Image") == 0 ||
 		strcmp(nm, "XpmImage") == 0 ||
-		strcmp(nm, "tabButton") == 0 ||
 		strcmp(nm, "Anyimage") == 0)) {
 		return False;
 	}

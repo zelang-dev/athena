@@ -908,6 +908,7 @@ C_API void ats_open_dialog(app_t *, _platform_cb save_handler);
 
 C_API void ats_sleep(int64_t ms);
 C_API int64_t ats_time(void);
+C_API void ats_debug(const char *format, ...);
 
 C_API size_t str_length(ats_form field);
 C_API bool str_field_valid(ats_form field, ats_fill form);
@@ -1062,6 +1063,8 @@ C_API ats_wnd xr_create_pixmap_widget(ats_wnd on, const char *name, Pixmap pm, P
   "createTextNode(e)),d.appendChild(t)})"
 #define WEBVIEW_API C_API
 
+#define webview_debug	 ats_debug
+
 /*
  * MIT License
  *
@@ -1133,8 +1136,6 @@ WEBVIEW_API void webview_dialog(webview_t *w,
 WEBVIEW_API void webview_dispatch(webview_t *w, webview_dispatch_fn fn,
 	void *arg);
 WEBVIEW_API void webview_destroy(webview_t *w);
-WEBVIEW_API void webview_debug(const char *format, ...);
-WEBVIEW_API void webview_print_log(const char *s);
 
 WEBVIEW_API int webview_create(ats_t *ui, webview_t *w);
 WEBVIEW_API void webview_loadfile(webview_t *w, const char *resourcefile, const char *type);

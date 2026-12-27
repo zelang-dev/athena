@@ -533,6 +533,7 @@ FORCEINLINE ats_wnd ats_animator_set(ats_wnd on, MwAniObject *cast, const char *
 		NULL);
 
 	TextFieldAutoFocus(text);
+	XawFocusInstall(text, False);
 	XtAddCallback(text, XtNactivateCallback, activate, ui);
 	ats_clipboard_bind(text);
 	return text;
@@ -559,6 +560,7 @@ FORCEINLINE ats_wnd ats_textfield_set(ats_wnd on, char *initial, int x, int y, i
 
 	TextFieldAutoFocus(text);
 	ats_clipboard_bind(text);
+	XawFocusInstall(text, False);
 	return text;
 }
 
@@ -1310,7 +1312,6 @@ static int ats_message_dialog(char **xpm_data, const char *title, const char *me
 		ui.app->is_alert = true;
 		ui.wnd = ui.topLevel;
 
-		ats_center(ui.wnd);
 		ats_active(&ui);
 		i = ui.app->code;
 		ats_destroy(&ui);
@@ -2873,6 +2874,17 @@ int64_t ats_time(void) {
 	struct timespec time;
 	clock_gettime(CLOCK_REALTIME, &time);
 	return time.tv_sec * 1000 + (time.tv_nsec / 1000000);
+}
+
+void ats_debug(const char *format, ...) {
+#ifdef USE_DEBUG
+	char buf[(1024 * 16)] = {0};
+	va_list ap;
+	va_start(ap, format);
+	vsnprintf(buf, sizeof(buf) - 1, format, ap);
+	fprintf(stderr, "%s", buf);
+	va_end(ap);
+#endif
 }
 
 #include "webview-athena.c"

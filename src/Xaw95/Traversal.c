@@ -46,20 +46,12 @@ in this Software without prior written authorization from the X Consortium.
 #include <X11/Xmu/CharSet.h>
 #include "SimpleP.h"
 #include "TraversalP.h"
-#include <Xaw95/XawDebug.h>
-
-
 
 	/* TODO: cache this on a per-display basis */
 
 static	XawFocusPolicy	globalPolicy = XawFocusExplicit;
 
-
-#if NeedFunctionPrototypes
 static	Time	getEventTime(XEvent *event);
-#else
-static	Time	getEventTime();
-#endif
 
 
 static	char	focusTransTab[] =
@@ -95,10 +87,7 @@ static	XtActionsRec	focusActions[] = {
 
 
 	/* Called only once.  Reads the global focusPolicy resource */
-void
-XawTraversalInit(w)
-Widget w;
-{
+void XawTraversalInit(Widget w) {
 	XtAppContext ctx;
 	static Bool firstTime = True;
 	if (firstTime) {
@@ -119,23 +108,17 @@ Widget w;
 	}
 }
 
-
-
 	/* Installs focus actions into application context.  Called only
 	 * once per context.
 	 */
-
-void XawFocusInstallActions(XtAppContext ctx)
-{
+void XawFocusInstallActions(XtAppContext ctx) {
 	XtAppAddActions(ctx, focusActions, XtNumber(focusActions));
 }
 
 
 
 	/* Utility:  Adds focus-related translations to a widget. */
-
-void XawFocusInstall(Widget w, Bool override)
-{
+void XawFocusInstall(Widget w, Bool override) {
 	if (!focusInited) {
 		focusTrans = XtParseTranslationTable(focusTransTab);
 		focusInited = True;
@@ -146,8 +129,6 @@ void XawFocusInstall(Widget w, Bool override)
 		XtAugmentTranslations(w, focusTrans);
 }
 
-
-
 	/* Utility:  Return visibility status of a widget.  Idea
 	 * taken from Motif, source code taken from Lesstif.
 	 * Note: the information returned by this function is
@@ -155,11 +136,7 @@ void XawFocusInstall(Widget w, Bool override)
 	 * be called from within a server grab if you need to depend
 	 * on the results.
 	 */
-
-XawVisibility
-XawGetVisibility(w)
-Widget	w;
-{
+XawVisibility XawGetVisibility(Widget w) {
 	XRectangle	rect;
 
 	if (w == NULL)
@@ -178,11 +155,7 @@ Widget	w;
 	 * (Motif widgets have this resource.)  Otherwise, just
 	 * assume True.
 	 */
-
-static	Bool
-isTraversable(w)
-Widget w;
-{
+static	Bool isTraversable(Widget w) {
 	Boolean	traversal = True;
 
 	/* Easy tests first */
@@ -219,9 +192,7 @@ Widget w;
 	/* Widget class method.  Accept keyboard focus and return
 	 * True.
 	 */
-
-Boolean XawAcceptFocus(Widget w, Time *tm)
-{
+Boolean XawAcceptFocus(Widget w, Time *tm) {
 	/* To be eligible for keyboard focus, the widget must be
 	 * realized, sensitive, managed, mapped, and visible.
 	 * Also check traversalOn resource.
@@ -237,7 +208,6 @@ Boolean XawAcceptFocus(Widget w, Time *tm)
 	} else
 		return False;
 }
-
 
 void XawFocusNextAction(Widget w, XEvent *event, String *params, Cardinal *np) {
 	if (globalPolicy == XawFocusOld) return;
@@ -313,10 +283,7 @@ void XawFocusLeaveWindowAction(Widget w, XEvent *event, String *params, Cardinal
 	/* end of the action procs */
 #define	lastCh(w)	((w)->composite.num_children - 1)
 
-static	Time
-getEventTime(event)
-XEvent *event;
-{
+static	Time getEventTime(XEvent *event) {
 	Time	tm = CurrentTime;
 
 	if (event != NULL) {
@@ -340,11 +307,7 @@ XEvent *event;
 	/* Utility: search for widget in its parent's child list,
 	 * return the index.  Return -1 if not found.
 	 */
-
-static	int
-findInParent(w)
-Widget	w;
-{
+static	int findInParent(Widget	w) {
 	CompositeWidget p = (CompositeWidget)XtParent(w);
 	int	i, n;
 
@@ -367,51 +330,36 @@ Widget	w;
 	 * widgets are willing to accept keyboard traversal, descend
 	 * into them.
 	 */
-
-
-static	Bool
-focusFind(w, c, recursive, direction, tm)
-CompositeWidget	w;
-int	c;
-Bool	recursive;
-int	direction;
-Time	tm;
-{
-	int	i, nc;
-	Widget	cw;
-
-	nc = w->composite.num_children;
+static Bool focusFind(CompositeWidget w, int c, Bool recursive, int direction, Time tm) {
+	int nc = w->composite.num_children;
+	Widget cw;
 
 	while (c >= 0 && c < nc) {
 		cw = w->composite.children[c];
-		if (XtIsManaged(cw)) {
-			if (XtCallAcceptFocus(cw, &tm)) {
-				debugf("focus passed to %s\n", XtName(cw));
-				return True;
-			}
-			if (recursive && XtIsComposite(cw) && isTraversable(cw)) {
+		if (XtIsManaged(cw) && isTraversable(cw)) {
+			if (recursive && XtIsComposite(cw)) {
 				CompositeWidget cwc = (CompositeWidget)cw;
-				int c0 = direction > 0 ? 0 : lastCh(cwc);
-				if (focusFind(cwc, c0, recursive, direction, tm))
-					return True;
+				if (cwc->composite.num_children > 0) {
+					int c0 = direction > 0 ? 0 : lastCh(cwc);
+					if (focusFind(cwc, c0, recursive, direction, tm))
+						return True;
+				}
+			} else if (XtCallAcceptFocus(cw, &tm)) {
+				ats_debug("focus passed to %s\n", XtName(cw));
+				return True;
 			}
 		}
 		c += direction;
 	}
 
-	return False;	/* nobody wanted it */
+	return False;
 }
-
 
 
 	/* Find next widget in this widget tree.  This can involve
 	 * searching up or down in the tree.
 	 */
-void
-XawFocusNext(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusNext(Widget w, Time tm) {
 	Widget	p;
 	int	ci;
 
@@ -453,12 +401,7 @@ Time	tm;
 	 * This may be the original widget itself if the search terminates
 	 * immediately, as it usually does.
 	 */
-
-static	CompositeWidget
-getMultiParent(w, idx)
-Widget	w;
-int *idx;
-{
+static	CompositeWidget getMultiParent(Widget	w, int *idx) {
 	CompositeWidget p;
 	while ((p = (CompositeWidget)XtParent(w)) != NULL &&
 		!XtIsShell((Widget)p) &&
@@ -468,14 +411,8 @@ int *idx;
 	return p;
 }
 
-
 	/* Find next widget at this level in the tree. */
-
-void
-XawFocusNextGroup(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusNextGroup(Widget w, Time tm) {
 	CompositeWidget p;
 	int	ci;
 
@@ -501,12 +438,7 @@ Time	tm;
 
 
 	/* Find previous widget in the tree */
-
-void
-XawFocusPrevious(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusPrevious(Widget w, Time tm) {
 	Widget	p;
 	int	ci;
 
@@ -521,12 +453,7 @@ Time	tm;
 }
 
 	/* Find previous widget at this level of the tree */
-
-void
-XawFocusPreviousGroup(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusPreviousGroup(Widget w, Time tm) {
 	CompositeWidget p;
 	int	ci;
 
@@ -539,12 +466,7 @@ Time	tm;
 }
 
 	/* Find first widget in the tree */
-
-void
-XawFocusHome(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusHome(Widget w, Time tm) {
 	Widget	p;
 
 	/* Climb up to the top-level widget and then start
@@ -558,11 +480,7 @@ Time	tm;
 }
 
 	/* Find first widget at this level of the tree */
-void
-XawFocusHomeGroup(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusHomeGroup(Widget w, Time tm) {
 	int	ci;
 	CompositeWidget p = getMultiParent(w, &ci);
 
@@ -571,11 +489,7 @@ Time	tm;
 }
 
 	/* Find last widget in the tree */
-void
-XawFocusEnd(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusEnd(Widget w, Time tm) {
 	Widget	p;
 
 	while ((p = XtParent(w)) != NULL && !XtIsShell(p))
@@ -586,11 +500,7 @@ Time	tm;
 }
 
 	/* Find last widget at this level in the tree */
-void
-XawFocusEndGroup(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusEndGroup(Widget w, Time tm) {
 	int	ci;
 	CompositeWidget p = getMultiParent(w, &ci);
 
@@ -601,23 +511,14 @@ Time	tm;
 }
 
 	/* Focus goes to this widget */
-void
-XawFocusTake(w, tm)
-Widget	w;
-Time	tm;
-{
+void XawFocusTake(Widget w, Time tm) {
 	(void)XtCallAcceptFocus(w, &tm);
 }
 
 	/* Handle pointer entering the widget.  Action taken depends on
 	 * focus policy.
 	 */
-void
-XawFocusEnterWindow(w, policy, tm)
-Widget	w;
-XawFocusPolicy policy;
-Time	tm;
-{
+void XawFocusEnterWindow(Widget	w, XawFocusPolicy policy, Time tm) {
 	Widget	p;
 
 	if (policy == XawFocusDefault) policy = globalPolicy;
@@ -633,12 +534,7 @@ Time	tm;
 	/* Handle pointer leaving the widget.  Action taken depends
 	 * on focus policy.
 	 */
-void
-XawFocusLeaveWindow(w, policy, tm)
-Widget	w;
-XawFocusPolicy policy;
-Time	tm;
-{
+void XawFocusLeaveWindow(Widget	w, XawFocusPolicy policy, Time tm) {
 	Widget	p;
 
 	if (policy == XawFocusDefault) policy = globalPolicy;
