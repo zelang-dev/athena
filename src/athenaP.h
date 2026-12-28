@@ -101,6 +101,7 @@
 
 #include <athena.h>
 #include "xrCanvasP.h"
+#include "Xaw95/RichtextP.h"
 
 extern void xr_dragdrop_register(Widget shell, Atom *drop_types,
 	_platform_cb drop_cb, _platform_cb drag_cb);

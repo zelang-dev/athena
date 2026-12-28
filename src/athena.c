@@ -459,7 +459,7 @@ void verify_field(Widget self, XtPointer client, XtPointer data) {
 FORCEINLINE ats_wnd ats_richtext_set(ats_wnd on, int width, int height) {
 	ats_wnd w = xr_create_richtext(on, width, height);
 	ats_bind_wheel_translations(w);
-	xr_tabs_register_page(on, "Richtext", w);
+	xr_tabs_register_page(on, "Richtext", XtParent(w));
 	return w;
 }
 
@@ -1496,17 +1496,19 @@ static char *ats_extract_widget_text(Widget w, Boolean selection_only) {
 		return NULL;
 	}
 
-	if (XtIsSubclass(w, textfieldWidgetClass)) {
-		char *sel = TextFieldGetSelectionString(w);
-		if (sel && *sel)
-			return sel;
-		XtFree(sel);
-		if (!selection_only) {
-			char *s = TextFieldGetString(w);
-			if (s && *s)
-				return s;
-			XtFree(s);
+	if (XtIsSubclass(w, richtextWidgetClass)) {
+		RichtextWidget rw = (RichtextWidget)w;
+		if (rw->richtext.sel_end > rw->richtext.sel_start && rw->richtext.text) {
+			size_t len = rw->richtext.sel_end - rw->richtext.sel_start;
+			char *out = malloc(len + 1);
+			if (out) {
+				memcpy(out, rw->richtext.text + rw->richtext.sel_start, len);
+				out[len] = '\0';
+			}
+			return out;
 		}
+		if (!selection_only)
+			return XawRichtextGetText(w);
 		return NULL;
 	}
 
@@ -1539,9 +1541,11 @@ static void ats_insert_widget_text(Widget w, const char *text) {
 		return;
 	}
 
-	if (XtIsSubclass(w, textfieldWidgetClass)) {
-		int pos = TextFieldGetInsertionPosition(w);
-		TextFieldReplace(w, pos, pos, (char *)text);
+	if (XtIsSubclass(w, richtextWidgetClass)) {
+		RichtextWidget rw = (RichtextWidget)w;
+		if (rw->richtext.sel_end > rw->richtext.sel_start)
+			XawRichtextDeleteRange(w, rw->richtext.sel_start, rw->richtext.sel_end);
+		XawRichtextInsertText(w, XawRichtextGetCursor(w), text, -1);
 		return;
 	}
 
@@ -1660,6 +1664,10 @@ void ats_clipboard_keyhandler(Widget w, XtPointer client_data, XEvent *event, Bo
 					XawTextBlock empty = {0, 0, "", FMT8BIT};
 					XawTextReplace(w, b, e, &empty);
 				}
+			} else if (XtIsSubclass(w, richtextWidgetClass)) {
+				RichtextWidget rw = (RichtextWidget)w;
+				if (rw->richtext.editable && rw->richtext.sel_end > rw->richtext.sel_start)
+					XawRichtextDeleteRange(w, rw->richtext.sel_start, rw->richtext.sel_end);
 			}
 			if (cont) *cont = False;
 		} else if ((state & ControlMask) && (keysym == XK_v || keysym == XK_V)) {

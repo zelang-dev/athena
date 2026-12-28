@@ -67,23 +67,33 @@ void ats_xrfont_set_default(ats_xrfont font) {
 }
 
 static const char *xr_map_bdf_name(const char *font_spec) {
-	if (!font_spec || !*font_spec) return "helvR12.bdf";
-	if (strstr(font_spec, ".bdf")) return font_spec;
+	if (!font_spec || !*font_spec) return "tahoma-9.bdf";
+	if (strstr(font_spec, ".bdf"))
+		return font_spec;
+	if (strstr(font_spec, "tahoma")) {
+		if (strstr(font_spec, "16") || strstr(font_spec, "18") || strstr(font_spec, "24"))
+			return "tahoma-16.bdf";
+		return "tahoma-9.bdf";
+	}
+
+	if (strstr(font_spec, "logisoso")) return "logisoso46.bdf";
 	if (strstr(font_spec, "helvetica") || strstr(font_spec, "helv")) {
 		if (strstr(font_spec, "bold") && strstr(font_spec, "-o-")) return "helvBO10.bdf";
 		if (strstr(font_spec, "bold")) return "helvB10.bdf";
 		if (strstr(font_spec, "-o-")) return "helvO10.bdf";
 		if (strstr(font_spec, "-10-")) return "helvR10.bdf";
-		return "helvR12.bdf";
+		if (strstr(font_spec, "-12-")) return "helvR12.bdf";
+		return "tahoma-9.bdf";
 	}
 	if (strstr(font_spec, "times") || strstr(font_spec, "tim")) {
+		if (strstr(font_spec, "bold") && strstr(font_spec, "24")) return "timBI24.bdf";
+		if (strstr(font_spec, "24")) return "timR24.bdf";
 		if (strstr(font_spec, "bold")) return "timB08.bdf";
 		if (strstr(font_spec, "-o-") || strstr(font_spec, "-i-")) return "timI08.bdf";
 		return "timR08.bdf";
 	}
-	if (strstr(font_spec, "tahoma")) return "tahoma-9.bdf";
-	if (strstr(font_spec, "lucida")) return "helvR10.bdf";
-	return "helvR12.bdf";
+	if (strstr(font_spec, "lucida")) return "tahoma-9.bdf";
+	return "tahoma-9.bdf";
 }
 
 ats_xrfont ats_xrfont_load_named(ats_wnd on, const char *font_spec) {
@@ -2538,7 +2548,115 @@ void ats_xr_gradient_fill(ats_wnd canvas, int x, int y, int w, int h, const char
 	}
 }
 
-/* --- 5. Richtext (Editable AsciiText with White Surface) --- */
+/* --- 5. Richtext with Integrated XRender Formatting Toolbar --- */
+
+typedef struct {
+	Widget richtext;
+	Widget btn_bold;
+	Widget btn_italic;
+	Widget btn_underline;
+	Widget btn_strike;
+	Widget btn_heading;
+} xr_richtext_toolbar_state;
+
+static void xr_rt_sync_toolbar(Widget w, XtPointer client, XtPointer call) {
+	xr_richtext_toolbar_state *tb = (xr_richtext_toolbar_state *)client;
+	(void)call;
+	if (!tb || !w || !XtIsSubclass(w, richtextWidgetClass)) return;
+
+	RichtextWidget rw = (RichtextWidget)w;
+	uint8_t flags = rw->richtext.active_flags;
+
+	/* Sample style at cursor or start of selection if text exists */
+	if (rw->richtext.text_len > 0) {
+		size_t probe = (rw->richtext.sel_end > rw->richtext.sel_start)
+			? rw->richtext.sel_start
+			: (rw->richtext.cursor_pos > 0 ? rw->richtext.cursor_pos - 1 : 0);
+		size_t i;
+		for (i = 0; i < rw->richtext.run_count; i++) {
+			if (probe >= rw->richtext.runs[i].start &&
+				probe < rw->richtext.runs[i].start + rw->richtext.runs[i].len) {
+				flags = rw->richtext.runs[i].flags;
+				break;
+			}
+		}
+	}
+
+	XRenderCanvasSetToggleState(tb->btn_bold, (flags & XAW_RT_BOLD) != 0, False);
+	XRenderCanvasSetToggleState(tb->btn_italic, (flags & XAW_RT_ITALIC) != 0, False);
+	XRenderCanvasSetToggleState(tb->btn_underline, (flags & XAW_RT_UNDERLINE) != 0, False);
+	XRenderCanvasSetToggleState(tb->btn_strike, (flags & XAW_RT_STRIKE) != 0, False);
+	XRenderCanvasSetToggleState(tb->btn_heading, (flags & XAW_RT_HEADING) != 0, False);
+}
+
+static void xr_rt_style_btn_cb(Widget w, XtPointer client, XtPointer call) {
+	xr_richtext_toolbar_state *tb = (xr_richtext_toolbar_state *)client;
+	(void)call;
+	if (!tb || !tb->richtext) return;
+
+	uint8_t bit = 0;
+	if (w == tb->btn_bold)           bit = XAW_RT_BOLD;
+	else if (w == tb->btn_italic)    bit = XAW_RT_ITALIC;
+	else if (w == tb->btn_underline) bit = XAW_RT_UNDERLINE;
+	else if (w == tb->btn_strike)    bit = XAW_RT_STRIKE;
+	else if (w == tb->btn_heading)   bit = XAW_RT_HEADING;
+
+	if (bit) {
+		XawRichtextToggleStyle(tb->richtext, bit);
+		xr_rt_sync_toolbar(tb->richtext, tb, NULL);
+		Time tm = CurrentTime;
+		XtCallAcceptFocus(tb->richtext, &tm);
+	}
+}
+
+static void xr_rt_color_btn_cb(Widget w, XtPointer client, XtPointer call) {
+	xr_richtext_toolbar_state *tb = (xr_richtext_toolbar_state *)client;
+	(void)call;
+	if (!tb || !tb->richtext) return;
+
+	uint32_t rgba = (uint32_t)(uintptr_t)XRenderCanvasGetCurrentRadio(w);
+	if (!rgba) {
+		XtVaGetValues(w, XtNradioData, &rgba, NULL);
+	}
+	XawRichtextSetSelectionColor(tb->richtext, rgba ? rgba : 0x0F172AFF, 0);
+	Time tm = CurrentTime;
+	XtCallAcceptFocus(tb->richtext, &tm);
+}
+
+static Widget xr_rt_make_fmt_btn(Widget parent, const char *label, int w,
+	XtCallbackProc cb, XtPointer closure) {
+	Widget btn = XtVaCreateManagedWidget("rtFmtBtn",
+		xrCanvasWidgetClass, parent,
+		XtNlabel, label,
+		XtNwidth, w,
+		XtNheight, 22,
+		XtNcornerRadius, 4,
+		XtNtoggleMode, True,
+		XtNhighlightThickness, 1,
+		NULL);
+	XtAddCallback(btn, XtNcallback, cb, closure);
+	return btn;
+}
+
+static Widget xr_rt_make_color_btn(Widget parent, const char *hex_bg, uint32_t fg_rgba,
+	xr_richtext_toolbar_state *tb) {
+	Pixel px = xr_alloc_color(parent, hex_bg);
+	Widget btn = XtVaCreateManagedWidget("rtColorBtn",
+		xrCanvasWidgetClass, parent,
+		XtNlabel, "",
+		XtNwidth, 20,
+		XtNheight, 20,
+		XtNcornerRadius, 4,
+		XtNsurfaceColor, px,
+		XtNhoverColor, px,
+		XtNpressedColor, px,
+		XtNborderColor, xr_alloc_color(parent, "#64748B"),
+		XtNradioData, (XtPointer)(uintptr_t)fg_rgba,
+		XtNhighlightThickness, 1,
+		NULL);
+	XtAddCallback(btn, XtNcallback, xr_rt_color_btn_cb, tb);
+	return btn;
+}
 
 static void xr_richtext_click_eh(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
 	(void)client; (void)cont;
@@ -2549,15 +2667,67 @@ static void xr_richtext_click_eh(Widget w, XtPointer client, XEvent *ev, Boolean
 }
 
 ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
-	Widget w = XtVaCreateManagedWidget("Richtext", richtextWidgetClass, on,
-		XtNeditType, XawtextEdit,
-		XtNtype, XawAsciiString,
-		XtNwrap, XawtextWrapWord,
+	const char *font_dir = getenv("ATHENA_DATA");
+	if (!font_dir || !*font_dir) {
+		struct stat st;
+		if (stat("../share/fonts", &st) == 0)
+			font_dir = "../share";
+		else if (stat("./share/fonts", &st) == 0)
+			font_dir = "./share";
+		else
+			font_dir = ATHENA_DATA;
+	}
+
+	xr_richtext_toolbar_state *tb = calloc(1, sizeof(xr_richtext_toolbar_state));
+	if (!tb) return NULL;
+
+	Widget grid = XtVaCreateManagedWidget("RichtextBox",
+		rudegridWidgetClass, on,
+		XtNyLayout, "28 100%",
+		XtNxLayout, "100%",
 		XtNwidth, width,
 		XtNheight, height,
 		XtNborderWidth, 0,
+		XtNbackground, xr_alloc_color(on, "#F8FAFC"),
+		NULL);
+
+	Widget bar = XtVaCreateManagedWidget("rtToolbar",
+		boxWidgetClass, grid,
+		XtNgridy, 0,
+		XtNheight, 28,
+		XtNhSpace, 4,
+		XtNvSpace, 3,
+		XtNborderWidth, 0,
+		XtNbackground, xr_alloc_color(on, "#F1F5F9"),
+		NULL);
+
+	tb->btn_bold = xr_rt_make_fmt_btn(bar, "B", 26, xr_rt_style_btn_cb, tb);
+	tb->btn_italic = xr_rt_make_fmt_btn(bar, "I", 26, xr_rt_style_btn_cb, tb);
+	tb->btn_underline = xr_rt_make_fmt_btn(bar, "U", 26, xr_rt_style_btn_cb, tb);
+	tb->btn_strike = xr_rt_make_fmt_btn(bar, "S", 26, xr_rt_style_btn_cb, tb);
+	tb->btn_heading = xr_rt_make_fmt_btn(bar, "H1", 32, xr_rt_style_btn_cb, tb);
+
+	/* Color swatches: Ink Black, Crimson Red, Royal Blue, Emerald Green, Amber Orange */
+	xr_rt_make_color_btn(bar, "#0F172A", 0x0F172AFF, tb);
+	xr_rt_make_color_btn(bar, "#DC2626", 0xDC2626FF, tb);
+	xr_rt_make_color_btn(bar, "#2563EB", 0x2563EBFF, tb);
+	xr_rt_make_color_btn(bar, "#16A34A", 0x16A34AFF, tb);
+	xr_rt_make_color_btn(bar, "#D97706", 0xD97706FF, tb);
+
+	int editor_h = height > 28 ? height - 28 : 120;
+	Widget w = XtVaCreateManagedWidget("Richtext", richtextWidgetClass, grid,
+		XtNgridy, 1,
+		XtNfontDir, font_dir,
+		XtNwidth, width,
+		XtNheight, editor_h,
+		XtNborderWidth, 0,
 		XtNbackground, 0xFFFFFF,
 		NULL);
+
+	tb->richtext = w;
+	XtAddCallback(w, XtNcallback, xr_rt_sync_toolbar, tb);
+	XtAddCallback(w, XtNdestroyCallback, xr_free_state_cb, tb);
+
 	ats_clipboard_bind(w);
 	XawFocusInstall(w, False);
 	XtAddEventHandler(w, ButtonPressMask, False, xr_richtext_click_eh, NULL);
