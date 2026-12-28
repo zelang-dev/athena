@@ -1,22 +1,15 @@
 # Athena
 
-Build a *minimal* native `GUI` *desktop* **Linux** `APP` with ease.
+Transforming a Xaw95 toolkit with XRender, for building an *minimal* **Linux** `GUI` *desktop* applications rapidly.
 
-This project is forked and remodeled from <https://github.com/UlricE/Mowitz>, it's aim is to quickly create native **Linux** desktop **APP** without a major/large dependency tree.
-
-## This started out coming from [c-gui](https://github.com/zelang-dev/c-gui) for better maintenance
-
-* With no prior understanding of X11 programming inferface, mainly inspired by following the pattern layout in [Minimal cross-platform graphics](https://zserge.com/posts/fenster). Digging more into *X11 universe*, the aesthetics part seemed to be a big after thought. Plenty of info on **X11 API**, but no official code tutorials. The closet that has actually example code is [X-windows: programming with Athena widgets](https://ergodic.ugr.es/cphys_pedro/unix/intro.html).
-* Began with a simplier menu layout derived from [X11 Menus (how to)](https://www.linuxquestions.org/questions/programming-9/x11-menus-how-to-839904/), the source for `OpenGL` dependency.
-* Switched to an alterative [Athena Widgets/Xaw implementations](https://forums.freebsd.org/threads/athena-widgets-xaw-implementations.81588/) toolkit, parts of this *library* includes various aspects of [Survey of Widget Sets](http://www.efalk.org/Widgets/).
-* To my discovery there is a project [Mowitz](https://github.com/UlricE/Mowitz) that has all basic **GUI** *aesthetic* features for Linux covered. This includes a native [WebView](https://en.wikipedia.org/wiki/WebView) widget implementation. It's [Kylie](https://siag.nu/kylie/), *very buggy, leaks, only **http**,* but is a starting point for **NO GTK** needed, **PR's are welcome**. More work is required to bring it up to standards. Currently, the **kylie** *application* has been striped back down to a *reusable* widget. Adding [opentls](https://github.com/zelang-dev/opentls) for secure connection handling, [stb_image.h](https://github.com/nothings/stb), [nanosvg.h](https://github.com/memononen/nanosvg), and [libtiff](https://libtiff.gitlab.io/libtiff/) for image handling.
-* This project embeds a modified version of the [webview-c](https://github.com/javalikescript/webview-c). The examples has been tested working as expected on **Windows** and **macOS**.
+- Quickly create an fully native **Linux** desktop App's.
+- Without a major/large dependency tree.
+- Having standard GUI features.
+- Giving legacy, a modern twist.
 
 ## Installation
 
 [CMake](https://cmake.org) `FetchContent` and `find_package` is use here to setup your project `App`.
-
-You **WILL** need to *`#define`* `ATHENA_ICON`, `ATHENA_COLOR` to set *window color* and *window icon*
 
 ```sh
 find_package(athena QUIET CONFIG)

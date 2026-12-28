@@ -2549,7 +2549,7 @@ static void xr_richtext_click_eh(Widget w, XtPointer client, XEvent *ev, Boolean
 }
 
 ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
-	Widget w = XtVaCreateManagedWidget("Richtext", asciiTextWidgetClass, on,
+	Widget w = XtVaCreateManagedWidget("Richtext", richtextWidgetClass, on,
 		XtNeditType, XawtextEdit,
 		XtNtype, XawAsciiString,
 		XtNwrap, XawtextWrapWord,

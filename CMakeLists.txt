@@ -7,7 +7,7 @@ endif()
 
 project(athena
 	VERSION 0.6.0
-	DESCRIPTION "X11/Athena `More` Widget Toolset for rapid GUI Applications"
+	DESCRIPTION "X11/Athena `XRender` Widget Toolset for rapid GUI Applications"
     LANGUAGES C
 )
 
@@ -102,15 +102,11 @@ else()
 		)
 
 	file(GLOB Xaw95_files ${CMAKE_CURRENT_SOURCE_DIR}/src/Xaw95/*.c)
-	#file(GLOB XtRender_files ${CMAKE_CURRENT_SOURCE_DIR}/src/XtRender/*.c)
-
 	if(BUILD_SHARED_LIBS)
 		add_library(Xaw95 SHARED ${Xaw95_files})
-		#add_library(XtRender SHARED ${XtRender_files})
 		add_library(${PROJECT_NAME} SHARED ${athena_files})
 	else()
 		add_library(Xaw95 STATIC ${Xaw95_files})
-		#add_library(XtRender STATIC ${XtRender_files})
 		add_library(${PROJECT_NAME} STATIC ${athena_files})
 	endif()
 	target_include_directories(${PROJECT_NAME}
@@ -130,19 +126,13 @@ else()
 	if(BUILD_NATIVE_XAW)
 		find_library(X11_Xaw_LIB Xaw)
 		set(ATHENA ${XRENDER} Xaw)
-		#set(ATHENA ${XRENDER} XtRender Xaw)
 	else()
 		set(ATHENA ${XRENDER} Xaw95)
-		#set(ATHENA ${XRENDER} XtRender Xaw95)
 	endif(BUILD_NATIVE_XAW)
 
 	target_include_directories(Xaw95
 		PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 		PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-
-	#target_include_directories(XtRender
-	#	PRIVATE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-	#	PUBLIC $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 	target_include_directories(${PROJECT_NAME}
 		PRIVATE $<BUILD_INTERFACE:${WebP_INCLUDE_DIRS}>
@@ -269,10 +259,8 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}Config.cmake
 	DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/${PROJECT_NAME}" )
 
 if(BUILD_NATIVE_XAW)
-	#set(EXPORTER ${PROJECT_NAME} XtRender)
 	set(EXPORTER ${PROJECT_NAME})
 else()
-	#set(EXPORTER ${PROJECT_NAME} XtRender Xaw95)
 	set(EXPORTER ${PROJECT_NAME} Xaw95)
 endif(BUILD_NATIVE_XAW)
 

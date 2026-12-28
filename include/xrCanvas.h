@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
+#include "Xaw95/Richtext.h"
 
 /* Resource names & classes (Core Canvas + Athena Command/Toggle/Radio/Simple compatible) */
 #define XtNdoubleBuffer           "doubleBuffer"
@@ -130,6 +131,7 @@ typedef struct {
 	int       ascent;
 	int       descent;
 	uint16_t  advances[256];  /* Per-glyph horizontal advance in pixels */
+	bool      owned;
 } XRenderFont;
 
 /* Drop-in Drawing Context (Replaces X11 GC for text & vector primitives) */
