@@ -1,5 +1,5 @@
 /* XPM */
-static char * vtop_xpm[] = {
+static char * superscript_xpm[] = {
 "24 24 3 1",
 " 	s None	c None",
 ".	c blue",
