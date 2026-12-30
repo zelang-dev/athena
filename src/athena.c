@@ -13,6 +13,8 @@ static void pip_resize(ats_video_info *ctx, int w, int h);
 static void toggle_fullscreen(ats_video_info *ctx);
 static void toggle_pip(ats_video_info *ctx);
 static void ats_bind_wheel_translations(Widget w);
+void pasteFromClipboard(Widget w);
+void copyToBoth(Widget w);
 
 static ats_t *main_athena_info = NULL;
 static volatile bool main_athena_shutdown = false;
@@ -461,6 +463,22 @@ FORCEINLINE ats_wnd ats_richtext_set(ats_wnd on, int width, int height) {
 	ats_bind_wheel_translations(w);
 	xr_tabs_register_page(on, "Richtext", XtParent(w));
 	return w;
+}
+
+FORCEINLINE char *ats_richtext_export_markdown(ats_wnd rt) {
+	return XawRichtextExportMarkdown(rt);
+}
+
+FORCEINLINE char *ats_richtext_export_html(ats_wnd rt) {
+	return XawRichtextExportHTML(rt);
+}
+
+FORCEINLINE void ats_richtext_import_markdown(ats_wnd rt, const char *md) {
+	XawRichtextSetMarkdown(rt, md);
+}
+
+FORCEINLINE void ats_richtext_import_html(ats_wnd rt, const char *html) {
+	XawRichtextSetHTML(rt, html);
 }
 
 FORCEINLINE ats_wnd ats_ruler_set(ats_wnd on, int width, int height) {
@@ -1552,26 +1570,38 @@ static void ats_insert_widget_text(Widget w, const char *text) {
 	XtVaSetValues(w, XtNstring, (XtArgVal)text, NULL);
 }
 
-/* Set global clipboard string and own X11 CLIPBOARD + PRIMARY + CUT_BUFFER0 */
-void ats_clipboard_set_text(const char *text, Boolean both) {
+void ats_clipboard_set_text(const char *text, Boolean make_primary) {
 	ats_t *ui = main_athena_info;
 	if (!ui || !text || !*text)
 		return;
 
 	free(ui->clipboard_buf);
 	ui->clipboard_buf = strdup(text);
-	if (both) {
+	free(ui->html_buf);
+	ui->html_buf = NULL;
+	if (make_primary) {
 		free(ui->primary_buf);
 		ui->primary_buf = strdup(text);
 	}
 
 	if (ui->dpy && ui->win) {
 		XSetSelectionOwner(ui->dpy, ui->clipboardAtom, ui->win, CurrentTime);
-		if (both)
+		if (make_primary)
 			XSetSelectionOwner(ui->dpy, ui->primaryAtom, ui->win, CurrentTime);
 		XStoreBytes(ui->dpy, text, (int)strlen(text));
 		XFlush(ui->dpy);
 	}
+}
+
+void ats_clipboard_set_html(const char *html, const char *plain_fallback) {
+	ats_t *ui = main_athena_info;
+	if (!ui || !html || !*html)
+		return;
+
+	const char *plain = (plain_fallback && *plain_fallback) ? plain_fallback : html;
+	ats_clipboard_set_text(plain, True);
+	free(ui->html_buf);
+	ui->html_buf = strdup(html);
 }
 
 void copyToClipboard(Widget w) {
@@ -1594,7 +1624,7 @@ void copyToBoth(Widget w) {
 	}
 }
 
-FORCEINLINE void pasteFromClipboard(Widget w) {
+void pasteFromClipboard(Widget w) {
 	ats_t *ui = main_athena_info;
 	if (!ui || !ui->dpy || !ui->win)
 		return;
@@ -1604,7 +1634,7 @@ FORCEINLINE void pasteFromClipboard(Widget w) {
 	XFlush(ui->dpy);
 }
 
-FORCEINLINE void pasteFromPrimary(Widget w) {
+void pasteFromPrimary(Widget w) {
 	ats_t *ui = main_athena_info;
 	if (!ui || !ui->dpy || !ui->win)
 		return;
@@ -1713,13 +1743,21 @@ void handleSelectionRequest(Widget w, XEvent *event) {
 		text = ui->clipboard_buf ? ui->clipboard_buf : ui->primary_buf;
 
 	if (req->target == ui->targetsAtom) {
-		Atom targets[4];
-		targets[0] = ui->targetsAtom;
-		targets[1] = ui->utf8Atom;
-		targets[2] = XA_STRING;
-		targets[3] = XInternAtom(ui->dpy, "TEXT", False);
+		Atom targets[5];
+		int ntargets = 0;
+		targets[ntargets++] = ui->targetsAtom;
+		if (ui->html_buf && req->selection == ui->clipboardAtom)
+			targets[ntargets++] = ui->htmlAtom;
+		targets[ntargets++] = ui->utf8Atom;
+		targets[ntargets++] = XA_STRING;
+		targets[ntargets++] = XInternAtom(ui->dpy, "TEXT", False);
 		XChangeProperty(ui->dpy, req->requestor, req->property,
-			XA_ATOM, 32, PropModeReplace, (unsigned char *)targets, 4);
+			XA_ATOM, 32, PropModeReplace, (unsigned char *)targets, ntargets);
+		sel.property = req->property;
+	} else if (req->target == ui->htmlAtom && ui->html_buf && req->selection == ui->clipboardAtom) {
+		XChangeProperty(ui->dpy, req->requestor, req->property,
+			req->target, 8, PropModeReplace,
+			(unsigned char *)ui->html_buf, (int)strlen(ui->html_buf));
 		sel.property = req->property;
 	} else if (text != NULL &&
 		(req->target == ui->utf8Atom || req->target == XA_STRING ||
@@ -2358,6 +2396,7 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 		ui->clipboardAtom = XInternAtom(ui->dpy, CLIPBOARD, False);
 		ui->primaryAtom = XA_PRIMARY;
 		ui->utf8Atom = XInternAtom(ui->dpy, "UTF8_STRING", False);
+		ui->htmlAtom = XInternAtom(ui->dpy, "text/html", False);
 		ui->saveAtom = XInternAtom(ui->dpy, "SAVE_TARGETS", False);
 		ui->targetsAtom = XInternAtom(ui->dpy, "TARGETS", False);
 		ui->clipboardMgrAtom = XInternAtom(ui->dpy, "CLIPBOARD_MANAGER", False);

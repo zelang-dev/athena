@@ -15,6 +15,17 @@
 #define XAW_RT_MONO      0x10
 #define XAW_RT_HEADING   0x20
 
+/* Paragraph alignment flags */
+#define XAW_RT_ALIGN_LEFT    0
+#define XAW_RT_ALIGN_CENTER  1
+#define XAW_RT_ALIGN_RIGHT   2
+#define XAW_RT_ALIGN_JUSTIFY 3
+
+/* Paragraph list types */
+#define XAW_RT_LIST_NONE     0
+#define XAW_RT_LIST_BULLET   1
+#define XAW_RT_LIST_NUMBERED 2
+
 /* Resources */
 #ifndef XtNstring
 #define XtNstring "string"
@@ -48,5 +59,18 @@ char *XawRichtextGetText(Widget w); /* Caller must free() */
 size_t XawRichtextGetLength(Widget w);
 size_t XawRichtextGetCursor(Widget w);
 void XawRichtextSetCursor(Widget w, size_t pos);
+void XawRichtextUndo(Widget w);
+void XawRichtextRedo(Widget w);
+Boolean XawRichtextCanUndo(Widget w);
+Boolean XawRichtextCanRedo(Widget w);
+void XawRichtextStepFontSize(Widget w, int delta); /* -1 smaller, +1 larger */
+void    XawRichtextSetAlignment(Widget w, uint8_t align);
+uint8_t XawRichtextGetAlignment(Widget w);
+void    XawRichtextToggleList(Widget w, uint8_t list_type);
+uint8_t XawRichtextGetList(Widget w);
+char *XawRichtextExportMarkdown(Widget w); /* Caller must free() */
+char *XawRichtextExportHTML(Widget w);     /* Caller must free() */
+void XawRichtextSetMarkdown(Widget w, const char *md);
+void XawRichtextSetHTML(Widget w, const char *html);
 
 #endif /* _XawRichtext_h */

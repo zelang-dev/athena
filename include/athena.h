@@ -611,8 +611,9 @@ struct ats_info_s {
 	Colormap cmap;
 	Window win, root;
 	Pixmap icon_pixmap, icon_mask;
-	Atom clipboardAtom, primaryAtom, utf8Atom, saveAtom, targetsAtom, clipboardMgrAtom;
+	Atom clipboardAtom, primaryAtom, utf8Atom, htmlAtom, saveAtom, targetsAtom, clipboardMgrAtom;
 	char *clipboard_buf;
+	char *html_buf;
 	char *primary_buf;
 	Widget paste_target;
 	Atom exited, code, wmDeleteMessage, dragdrop[MAX_DRAGDROPS + 1];
@@ -652,6 +653,10 @@ C_API void ats_cancel(ats_wnd self);
 C_API void ats_callback_set(ats_wnd on, _platform_cb action, void *with);
 C_API void ats_clipboard_bind(ats_wnd w);
 
+/* Set global clipboard string, and make X11 CLIPBOARD the `PRIMARY` owner */
+C_API void ats_clipboard_set_text(const char *text, Boolean make_primary);
+C_API void ats_clipboard_set_html(const char *html, const char *plain_fallback);
+
 C_API ats_wnd ats_field_set(ats_t *ui, ats_wnd on, ats_wnd alignto, char *initial, int x, int y, int width,
 	field_types kind, _platform_cb activate);
 C_API ats_wnd ats_field_reset(ats_wnd field, size_t bgColor, char *initial, int width, bool is_secret);
@@ -661,7 +666,13 @@ C_API ats_wnd ats_textfield_set(ats_wnd on, char *initial, int x, int y,
 
 C_API int ats_dialog(ats_t *ui, const char *title, Form *fill, int numFields, ats_form_cb verify);
 C_API int ats_dialog_box(ats_t *ui, const char *title, Form *fill, int numFields, ats_form_cb verify);
+
 C_API ats_wnd ats_richtext_set(ats_wnd on, int width, int height);
+C_API char *ats_richtext_export_markdown(ats_wnd rt);
+C_API char *ats_richtext_export_html(ats_wnd rt);
+C_API void ats_richtext_import_markdown(ats_wnd rt, const char *md);
+C_API void ats_richtext_import_html(ats_wnd rt, const char *html);
+
 C_API ats_wnd ats_ruler_set(ats_wnd on, int width, int height);
 C_API ats_wnd ats_slider_set(ats_wnd on, int width, int thumb, _platform_cb cb, void *data);
 C_API ats_wnd ats_vslider_set(ats_wnd on, int height, int thumb, _platform_cb cb, void *data);

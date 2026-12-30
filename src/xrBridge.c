@@ -1046,8 +1046,11 @@ static void xr_tabs_resize_eh(Widget w, XtPointer client, XEvent *ev, Boolean *c
 
 static Widget xr_find_focusable_child(Widget w) {
 	if (!w) return NULL;
-	if (XtIsSubclass(w, textfieldWidgetClass) || XtIsSubclass(w, asciiTextWidgetClass))
+	if (XtIsSubclass(w, textfieldWidgetClass) ||
+		XtIsSubclass(w, asciiTextWidgetClass) ||
+		XtIsSubclass(w, richtextWidgetClass))
 		return w;
+
 	if (XtIsComposite(w)) {
 		WidgetList children = NULL;
 		Cardinal num = 0, i;
@@ -1057,6 +1060,7 @@ static Widget xr_find_focusable_child(Widget w) {
 			if (found) return found;
 		}
 	}
+
 	return NULL;
 }
 
@@ -2548,26 +2552,137 @@ void ats_xr_gradient_fill(ats_wnd canvas, int x, int y, int w, int h, const char
 	}
 }
 
-/* --- 5. Richtext with Integrated XRender Formatting Toolbar --- */
+/* --- 5. Richtext with Integrated XRender + XPM Formatting Toolbar --- */
 
 typedef struct {
 	Widget richtext;
+	Widget btn_undo;
+	Widget btn_redo;
+	Widget btn_cut;
+	Widget btn_copy;
+	Widget btn_paste;
 	Widget btn_bold;
 	Widget btn_italic;
 	Widget btn_underline;
 	Widget btn_strike;
+	Widget btn_mono;
 	Widget btn_heading;
+	Widget btn_smaller;
+	Widget btn_larger;
+	Widget btn_align_left;
+	Widget btn_align_center;
+	Widget btn_align_right;
+	Widget btn_align_full;
+	Widget btn_export_md;
+	Widget btn_export_html;
+	Widget btn_import_md;
+	Widget btn_import_html;
+	Widget btn_list_bullet;
+	Widget btn_list_number;
 } xr_richtext_toolbar_state;
+
+typedef struct {
+	Pixmap pm;
+	Pixmap mask;
+	unsigned int w;
+	unsigned int h;
+	char *fallback_label;
+} xr_rt_icon_data;
+
+static void xr_rt_icon_destroy_cb(Widget w, XtPointer client, XtPointer call) {
+	xr_rt_icon_data *ic = (xr_rt_icon_data *)client;
+	(void)call;
+	if (!ic) return;
+	Display *dpy = XtDisplayOfObject(w);
+	if (dpy) {
+		if (ic->pm != None)   XFreePixmap(dpy, ic->pm);
+		if (ic->mask != None) XFreePixmap(dpy, ic->mask);
+	}
+	free(ic->fallback_label);
+	free(ic);
+}
+
+static void xr_rt_icon_btn_expose(Widget w, XtPointer client, XtPointer call) {
+	xr_rt_icon_data *ic = (xr_rt_icon_data *)client;
+	(void)call;
+	if (!ic || !XtIsRealized(w)) return;
+
+	Dimension width = 0, height = 0;
+	XtVaGetValues(w, XtNwidth, &width, XtNheight, &height, NULL);
+	if (width <= 2 || height <= 2) return;
+
+	unsigned int st_flags = XRenderCanvasGetStateFlags(w);
+	Boolean active = (st_flags & XRENDER_STATE_CHECKED) != 0;
+	Boolean pressed = (st_flags & XRENDER_STATE_PRESSED) != 0;
+	Boolean hovered = (st_flags & XRENDER_STATE_HOVER) != 0;
+
+	uint32_t bg_rgba = pressed ? 0xBFDBFEFF : (active ? 0xDBEAFEFF : (hovered ? 0xE2E8F0FF : 0xF1F5F9FF));
+	uint32_t border_rgba = (active || pressed) ? 0x3B82F6FF : (hovered ? 0x94A3B8FF : 0xCBD5E1FF);
+
+	ats_xr_roundrect(w, 0.5, 0.5, (double)width - 1.0, (double)height - 1.0, 4.0, bg_rgba, true);
+	ats_xr_roundrect(w, 0.5, 0.5, (double)width - 1.0, (double)height - 1.0, 4.0, border_rgba, false);
+
+	if (ic->pm != None && ic->w > 0 && ic->h > 0) {
+		Display *dpy = XtDisplay(w);
+		Window win = XtWindow(w);
+		GC gc = XCreateGC(dpy, win, 0, NULL);
+		int dx = ((int)width - (int)ic->w) / 2;
+		int dy = ((int)height - (int)ic->h) / 2;
+		if (ic->mask != None) {
+			XSetClipMask(dpy, gc, ic->mask);
+			XSetClipOrigin(dpy, gc, dx, dy);
+		}
+		XCopyArea(dpy, ic->pm, win, gc, 0, 0, ic->w, ic->h, dx, dy);
+		XFreeGC(dpy, gc);
+	} else if (ic->fallback_label) {
+		XRenderDrawContext *ctx = XRenderCanvasGetContext(w);
+		int len = (int)strlen(ic->fallback_label);
+		int tw = ctx ? XrTextWidth(ctx, ic->fallback_label, len) : len * 7;
+		int tx = ((int)width - tw) / 2;
+		int ty = ((int)height + (ctx && ctx->font ? ctx->font->ascent - ctx->font->descent : 8)) / 2;
+		ats_xr_text(w, tx, ty, ic->fallback_label, 0x0F172AFF);
+	}
+}
+
+static bool xr_rt_load_richicon(Widget w, const char *font_dir, const char *xpm_name,
+	Pixmap *out_pm, Pixmap *out_mask, unsigned int *out_w, unsigned int *out_h) {
+	*out_pm = None;
+	*out_mask = None;
+	*out_w = 0;
+	*out_h = 0;
+	if (!xpm_name) return false;
+
+	const char *dirs[] = {font_dir, getenv("ATHENA_DATA"), "../share", "./share", ATHENA_DATA, NULL};
+	char path[1024];
+	int i;
+	Display *dpy = XtDisplayOfObject(w);
+	Window root = DefaultRootWindow(dpy);
+
+	for (i = 0; dirs[i] != NULL; i++) {
+		if (!dirs[i] || !*dirs[i]) continue;
+		snprintf(path, sizeof(path), "%s/richicons/%s", dirs[i], xpm_name);
+		XpmAttributes attr;
+		memset(&attr, 0, sizeof(attr));
+		attr.valuemask = XpmCloseness | XpmReturnPixels;
+		attr.closeness = 40000;
+		if (XpmReadFileToPixmap(dpy, root, path, out_pm, out_mask, &attr) == XpmSuccess && *out_pm != None) {
+			*out_w = attr.width;
+			*out_h = attr.height;
+			XpmFreeAttributes(&attr);
+			return true;
+		}
+	}
+	return false;
+}
 
 static void xr_rt_sync_toolbar(Widget w, XtPointer client, XtPointer call) {
 	xr_richtext_toolbar_state *tb = (xr_richtext_toolbar_state *)client;
 	(void)call;
-	if (!tb || !w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	if (!tb || !w || w->core.being_destroyed || !XtIsSubclass(w, richtextWidgetClass)) return;
 
 	RichtextWidget rw = (RichtextWidget)w;
 	uint8_t flags = rw->richtext.active_flags;
 
-	/* Sample style at cursor or start of selection if text exists */
 	if (rw->richtext.text_len > 0) {
 		size_t probe = (rw->richtext.sel_end > rw->richtext.sel_start)
 			? rw->richtext.sel_start
@@ -2586,27 +2701,253 @@ static void xr_rt_sync_toolbar(Widget w, XtPointer client, XtPointer call) {
 	XRenderCanvasSetToggleState(tb->btn_italic, (flags & XAW_RT_ITALIC) != 0, False);
 	XRenderCanvasSetToggleState(tb->btn_underline, (flags & XAW_RT_UNDERLINE) != 0, False);
 	XRenderCanvasSetToggleState(tb->btn_strike, (flags & XAW_RT_STRIKE) != 0, False);
+	XRenderCanvasSetToggleState(tb->btn_mono, (flags & XAW_RT_MONO) != 0, False);
 	XRenderCanvasSetToggleState(tb->btn_heading, (flags & XAW_RT_HEADING) != 0, False);
+
+	uint8_t align = XawRichtextGetAlignment(w);
+	XRenderCanvasSetToggleState(tb->btn_align_left, align == XAW_RT_ALIGN_LEFT, False);
+	XRenderCanvasSetToggleState(tb->btn_align_center, align == XAW_RT_ALIGN_CENTER, False);
+	XRenderCanvasSetToggleState(tb->btn_align_right, align == XAW_RT_ALIGN_RIGHT, False);
+	XRenderCanvasSetToggleState(tb->btn_align_full, align == XAW_RT_ALIGN_JUSTIFY, False);
+
+	uint8_t lt = XawRichtextGetList(w);
+	XRenderCanvasSetToggleState(tb->btn_list_bullet, lt == XAW_RT_LIST_BULLET, False);
+	XRenderCanvasSetToggleState(tb->btn_list_number, lt == XAW_RT_LIST_NUMBERED, False);
+
+	XtSetSensitive(tb->btn_undo, XawRichtextCanUndo(w));
+	XtSetSensitive(tb->btn_redo, XawRichtextCanRedo(w));
 }
 
-static void xr_rt_style_btn_cb(Widget w, XtPointer client, XtPointer call) {
+typedef struct {
+	xr_richtext_toolbar_state *tb;
+	Boolean as_html;
+	Boolean tried_primary;
+	Atom active_sel;
+	Atom req_target;
+} xr_rt_clip_import_req;
+
+static void xr_rt_import_text(xr_richtext_toolbar_state *tb, const char *txt, Boolean as_html) {
+	if (!tb || !tb->richtext || !txt || !*txt) return;
+	if (as_html)
+		XawRichtextSetHTML(tb->richtext, txt);
+	else
+		XawRichtextSetMarkdown(tb->richtext, txt);
+	xr_rt_sync_toolbar(tb->richtext, tb, NULL);
+	Time tm = CurrentTime;
+	XtCallAcceptFocus(tb->richtext, &tm);
+}
+
+static char *xr_rt_get_local_clipboard_text(Widget w, Boolean prefer_html) {
+	if (main_athena_info) {
+		if (prefer_html && main_athena_info->html_buf && *main_athena_info->html_buf)
+			return strdup(main_athena_info->html_buf);
+		if (main_athena_info->clipboard_buf && *main_athena_info->clipboard_buf)
+			return strdup(main_athena_info->clipboard_buf);
+		if (main_athena_info->primary_buf && *main_athena_info->primary_buf)
+			return strdup(main_athena_info->primary_buf);
+	}
+	int nbytes = 0;
+	char *cut = XFetchBytes(XtDisplayOfObject(w), &nbytes);
+	if (cut && nbytes > 0) {
+		char *out = malloc((size_t)nbytes + 1);
+		if (out) {
+			memcpy(out, cut, (size_t)nbytes);
+			out[nbytes] = '\0';
+		}
+		XFree(cut);
+		return out;
+	}
+	if (cut) XFree(cut);
+	return NULL;
+}
+
+static void xr_rt_clip_selection_cb(Widget w, XtPointer client, Atom *selection,
+	Atom *type, XtPointer value, unsigned long *length, int *format) {
+	xr_rt_clip_import_req *req = (xr_rt_clip_import_req *)client;
+	(void)selection;
+	if (!req || !w || w->core.being_destroyed) {
+		if (value) XtFree((char *)value);
+		free(req);
+		return;
+	}
+
+	Display *dpy = XtDisplay(w);
+	Atom targets_atom = XInternAtom(dpy, "TARGETS", False);
+	Atom html_atom = XInternAtom(dpy, "text/html", False);
+	Atom utf8_atom = XInternAtom(dpy, "UTF8_STRING", False);
+
+	/* Phase 1: Inspect negotiated TARGETS list from external owner */
+	if (req->req_target == targets_atom) {
+		Atom chosen = None;
+		if (value && *type == XA_ATOM && *format == 32 && *length > 0) {
+			Atom *atoms = (Atom *)value;
+			unsigned long i;
+			Boolean has_html = False, has_utf8 = False, has_str = False;
+			for (i = 0; i < *length; i++) {
+				if (atoms[i] == html_atom)      has_html = True;
+				else if (atoms[i] == utf8_atom) has_utf8 = True;
+				else if (atoms[i] == XA_STRING) has_str = True;
+			}
+			if (req->as_html && has_html) chosen = html_atom;
+			else if (has_utf8)            chosen = utf8_atom;
+			else if (has_str)             chosen = XA_STRING;
+		}
+		if (value) XtFree((char *)value);
+
+		if (chosen != None) {
+			req->req_target = chosen;
+			XtGetSelectionValue(w, req->active_sel, chosen,
+				xr_rt_clip_selection_cb, req, CurrentTime);
+			return;
+		}
+		/* Owner did not answer TARGETS; probe text/html (for HTML) or UTF8_STRING directly */
+		req->req_target = req->as_html ? html_atom : utf8_atom;
+		XtGetSelectionValue(w, req->active_sel, req->req_target,
+			xr_rt_clip_selection_cb, req, CurrentTime);
+		return;
+	}
+
+	/* Phase 2: Payload received */
+	if (value && *type != XT_CONVERT_FAIL && *type != None && *length > 0) {
+		char *buf = malloc(*length + 1);
+		if (buf) {
+			memcpy(buf, value, *length);
+			buf[*length] = '\0';
+			xr_rt_import_text(req->tb, buf, req->as_html);
+			free(buf);
+		}
+		XtFree((char *)value);
+		free(req);
+		return;
+	}
+	if (value) XtFree((char *)value);
+
+	/* If text/html failed on this selection, downgrade to UTF8_STRING on same selection */
+	if (req->req_target == html_atom) {
+		req->req_target = utf8_atom;
+		XtGetSelectionValue(w, req->active_sel, utf8_atom,
+			xr_rt_clip_selection_cb, req, CurrentTime);
+		return;
+	}
+
+	/* Fallback 1: try XA_PRIMARY via TARGETS negotiation if CLIPBOARD yielded nothing */
+	if (!req->tried_primary) {
+		req->tried_primary = True;
+		req->active_sel = XA_PRIMARY;
+		req->req_target = targets_atom;
+		XtGetSelectionValue(w, XA_PRIMARY, targets_atom,
+			xr_rt_clip_selection_cb, req, CurrentTime);
+		return;
+	}
+
+	/* Fallback 2: local clipboard / html buffer or X11 Cut Buffer 0 */
+	char *local = xr_rt_get_local_clipboard_text(w, req->as_html);
+	if (local) {
+		xr_rt_import_text(req->tb, local, req->as_html);
+		free(local);
+	}
+	free(req);
+}
+
+static void xr_rt_request_clipboard_import(xr_richtext_toolbar_state *tb, Boolean as_html) {
+	if (!tb || !tb->richtext) return;
+	Widget w = tb->richtext;
+	Display *dpy = XtDisplayOfObject(w);
+	Atom clip = XInternAtom(dpy, "CLIPBOARD", False);
+
+	/* Fast path when this app currently owns CLIPBOARD */
+	if (main_athena_info && main_athena_info->win != None &&
+		XGetSelectionOwner(dpy, clip) == main_athena_info->win) {
+		const char *src = (as_html && main_athena_info->html_buf && *main_athena_info->html_buf)
+			? main_athena_info->html_buf
+			: main_athena_info->clipboard_buf;
+		if (src && *src) {
+			xr_rt_import_text(tb, src, as_html);
+			return;
+		}
+	}
+
+	xr_rt_clip_import_req *req = calloc(1, sizeof(xr_rt_clip_import_req));
+	if (!req) return;
+	Atom targets_atom = XInternAtom(dpy, "TARGETS", False);
+	req->tb = tb;
+	req->as_html = as_html;
+	req->tried_primary = False;
+	req->active_sel = clip;
+	req->req_target = targets_atom;
+
+	XtGetSelectionValue(w, clip, targets_atom, xr_rt_clip_selection_cb, req, CurrentTime);
+}
+
+static void xr_rt_toolbar_action_cb(Widget w, XtPointer client, XtPointer call) {
 	xr_richtext_toolbar_state *tb = (xr_richtext_toolbar_state *)client;
 	(void)call;
 	if (!tb || !tb->richtext) return;
 
-	uint8_t bit = 0;
-	if (w == tb->btn_bold)           bit = XAW_RT_BOLD;
-	else if (w == tb->btn_italic)    bit = XAW_RT_ITALIC;
-	else if (w == tb->btn_underline) bit = XAW_RT_UNDERLINE;
-	else if (w == tb->btn_strike)    bit = XAW_RT_STRIKE;
-	else if (w == tb->btn_heading)   bit = XAW_RT_HEADING;
-
-	if (bit) {
-		XawRichtextToggleStyle(tb->richtext, bit);
-		xr_rt_sync_toolbar(tb->richtext, tb, NULL);
-		Time tm = CurrentTime;
-		XtCallAcceptFocus(tb->richtext, &tm);
+	if (w == tb->btn_undo) {
+		XawRichtextUndo(tb->richtext);
+	} else if (w == tb->btn_redo) {
+		XawRichtextRedo(tb->richtext);
+	} else if (w == tb->btn_cut) {
+		copyToBoth(tb->richtext);
+		RichtextWidget rw = (RichtextWidget)tb->richtext;
+		if (rw->richtext.editable && rw->richtext.sel_end > rw->richtext.sel_start)
+			XawRichtextDeleteRange(tb->richtext, rw->richtext.sel_start, rw->richtext.sel_end);
+	} else if (w == tb->btn_copy) {
+		copyToBoth(tb->richtext);
+	} else if (w == tb->btn_paste) {
+		pasteFromClipboard(tb->richtext);
+	} else if (w == tb->btn_smaller) {
+		XawRichtextStepFontSize(tb->richtext, -1);
+	} else if (w == tb->btn_larger) {
+		XawRichtextStepFontSize(tb->richtext, 1);
+	} else if (w == tb->btn_list_bullet) {
+		XawRichtextToggleList(tb->richtext, XAW_RT_LIST_BULLET);
+	} else if (w == tb->btn_list_number) {
+		XawRichtextToggleList(tb->richtext, XAW_RT_LIST_NUMBERED);
+	} else if (w == tb->btn_export_md) {
+		char *md = XawRichtextExportMarkdown(tb->richtext);
+		if (md) {
+			ats_clipboard_set_text(md, True);
+			ats_debug("=== Markdown Export (Copied to Clipboard) ===\n%s\n", md);
+			free(md);
+		}
+	} else if (w == tb->btn_export_html) {
+		char *html = XawRichtextExportHTML(tb->richtext);
+		char *plain = XawRichtextGetText(tb->richtext);
+		if (html) {
+			ats_clipboard_set_html(html, plain);
+			ats_debug("=== HTML Export (Copied as text/html + UTF8_STRING) ===\n%s\n", html);
+			free(html);
+		}
+		free(plain);
+	} else if (w == tb->btn_import_md) {
+		xr_rt_request_clipboard_import(tb, False);
+	} else if (w == tb->btn_import_html) {
+		xr_rt_request_clipboard_import(tb, True);
+	} else if (w == tb->btn_align_left) {
+		XawRichtextSetAlignment(tb->richtext, XAW_RT_ALIGN_LEFT);
+	} else if (w == tb->btn_align_center) {
+		XawRichtextSetAlignment(tb->richtext, XAW_RT_ALIGN_CENTER);
+	} else if (w == tb->btn_align_right) {
+		XawRichtextSetAlignment(tb->richtext, XAW_RT_ALIGN_RIGHT);
+	} else if (w == tb->btn_align_full) {
+		XawRichtextSetAlignment(tb->richtext, XAW_RT_ALIGN_JUSTIFY);
+	} else {
+		uint8_t bit = 0;
+		if (w == tb->btn_bold)           bit = XAW_RT_BOLD;
+		else if (w == tb->btn_italic)    bit = XAW_RT_ITALIC;
+		else if (w == tb->btn_underline) bit = XAW_RT_UNDERLINE;
+		else if (w == tb->btn_strike)    bit = XAW_RT_STRIKE;
+		else if (w == tb->btn_mono)      bit = XAW_RT_MONO;
+		else if (w == tb->btn_heading)   bit = XAW_RT_HEADING;
+		if (bit)
+			XawRichtextToggleStyle(tb->richtext, bit);
 	}
+
+	xr_rt_sync_toolbar(tb->richtext, tb, NULL);
+	Time tm = CurrentTime;
+	XtCallAcceptFocus(tb->richtext, &tm);
 }
 
 static void xr_rt_color_btn_cb(Widget w, XtPointer client, XtPointer call) {
@@ -2614,27 +2955,36 @@ static void xr_rt_color_btn_cb(Widget w, XtPointer client, XtPointer call) {
 	(void)call;
 	if (!tb || !tb->richtext) return;
 
-	uint32_t rgba = (uint32_t)(uintptr_t)XRenderCanvasGetCurrentRadio(w);
-	if (!rgba) {
-		XtVaGetValues(w, XtNradioData, &rgba, NULL);
-	}
+	uint32_t rgba = 0;
+	XtVaGetValues(w, XtNradioData, &rgba, NULL);
 	XawRichtextSetSelectionColor(tb->richtext, rgba ? rgba : 0x0F172AFF, 0);
 	Time tm = CurrentTime;
 	XtCallAcceptFocus(tb->richtext, &tm);
+	xr_rt_sync_toolbar(w, client, call);
 }
 
-static Widget xr_rt_make_fmt_btn(Widget parent, const char *label, int w,
-	XtCallbackProc cb, XtPointer closure) {
+static Widget xr_rt_make_icon_btn(Widget parent, const char *font_dir, const char *xpm_name,
+	const char *fallback_lbl, int w, Boolean toggle, xr_richtext_toolbar_state *tb) {
+	xr_rt_icon_data *ic = calloc(1, sizeof(xr_rt_icon_data));
+	if (ic) {
+		ic->fallback_label = strdup(fallback_lbl ? fallback_lbl : "");
+		xr_rt_load_richicon(parent, font_dir, xpm_name, &ic->pm, &ic->mask, &ic->w, &ic->h);
+	}
+
 	Widget btn = XtVaCreateManagedWidget("rtFmtBtn",
 		xrCanvasWidgetClass, parent,
-		XtNlabel, label,
+		XtNlabel, fallback_lbl ? fallback_lbl : "",
 		XtNwidth, w,
 		XtNheight, 22,
 		XtNcornerRadius, 4,
-		XtNtoggleMode, True,
-		XtNhighlightThickness, 1,
+		XtNtoggleMode, toggle,
+		XtNdoubleBuffer, False,
+		XtNhighlightThickness, 0,
 		NULL);
-	XtAddCallback(btn, XtNcallback, cb, closure);
+
+	XtAddCallback(btn, XtNexposeCallback, xr_rt_icon_btn_expose, ic);
+	XtAddCallback(btn, XtNcallback, xr_rt_toolbar_action_cb, tb);
+	XtAddCallback(btn, XtNdestroyCallback, xr_rt_icon_destroy_cb, ic);
 	return btn;
 }
 
@@ -2644,7 +2994,7 @@ static Widget xr_rt_make_color_btn(Widget parent, const char *hex_bg, uint32_t f
 	Widget btn = XtVaCreateManagedWidget("rtColorBtn",
 		xrCanvasWidgetClass, parent,
 		XtNlabel, "",
-		XtNwidth, 20,
+		XtNwidth, 18,
 		XtNheight, 20,
 		XtNcornerRadius, 4,
 		XtNsurfaceColor, px,
@@ -2695,24 +3045,53 @@ ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 		boxWidgetClass, grid,
 		XtNgridy, 0,
 		XtNheight, 28,
-		XtNhSpace, 4,
+		XtNhSpace, 3,
 		XtNvSpace, 3,
 		XtNborderWidth, 0,
 		XtNbackground, xr_alloc_color(on, "#F1F5F9"),
 		NULL);
 
-	tb->btn_bold = xr_rt_make_fmt_btn(bar, "B", 26, xr_rt_style_btn_cb, tb);
-	tb->btn_italic = xr_rt_make_fmt_btn(bar, "I", 26, xr_rt_style_btn_cb, tb);
-	tb->btn_underline = xr_rt_make_fmt_btn(bar, "U", 26, xr_rt_style_btn_cb, tb);
-	tb->btn_strike = xr_rt_make_fmt_btn(bar, "S", 26, xr_rt_style_btn_cb, tb);
-	tb->btn_heading = xr_rt_make_fmt_btn(bar, "H1", 32, xr_rt_style_btn_cb, tb);
+ 	/* Paragraph alignment toggles (share/richicons/h*.xpm) */
+	tb->btn_align_left = xr_rt_make_icon_btn(bar, font_dir, "hleft.xpm", "L", 24, True, tb);
+	tb->btn_align_center = xr_rt_make_icon_btn(bar, font_dir, "hcenter.xpm", "C", 24, True, tb);
+	tb->btn_align_right = xr_rt_make_icon_btn(bar, font_dir, "hright.xpm", "R", 24, True, tb);
+	tb->btn_align_full = xr_rt_make_icon_btn(bar, font_dir, "hfull.xpm", "J", 24, True, tb);
 
-	/* Color swatches: Ink Black, Crimson Red, Royal Blue, Emerald Green, Amber Orange */
+	tb->btn_list_bullet = xr_rt_make_icon_btn(bar, font_dir, NULL, "\xE2\x80\xA2", 24, True, tb);
+	tb->btn_list_number = xr_rt_make_icon_btn(bar, font_dir, NULL, "1.", 24, True, tb);
+
+	/* History & Clipboard XPM icons from share/richicons/ */
+	tb->btn_undo = xr_rt_make_icon_btn(bar, font_dir, "undo.xpm", "Undo", 24, False, tb);
+	tb->btn_redo = xr_rt_make_icon_btn(bar, font_dir, "redo.xpm", "Redo", 24, False, tb);
+	tb->btn_cut = xr_rt_make_icon_btn(bar, font_dir, "cut.xpm", "Cut", 24, False, tb);
+	tb->btn_copy = xr_rt_make_icon_btn(bar, font_dir, "copy.xpm", "Copy", 24, False, tb);
+	tb->btn_paste = xr_rt_make_icon_btn(bar, font_dir, "paste.xpm", "Paste", 24, False, tb);
+
+	/* Character formatting toggles */
+	tb->btn_bold = xr_rt_make_icon_btn(bar, font_dir, "bold.xpm", "B", 24, True, tb);
+	tb->btn_italic = xr_rt_make_icon_btn(bar, font_dir, "italic.xpm", "I", 24, True, tb);
+	tb->btn_underline = xr_rt_make_icon_btn(bar, font_dir, "uline.xpm", "U", 24, True, tb);
+	tb->btn_strike = xr_rt_make_icon_btn(bar, font_dir, "strike.xpm", "S", 24, True, tb);
+	tb->btn_mono = xr_rt_make_icon_btn(bar, font_dir, NULL, "</>", 28, True, tb);
+	tb->btn_heading = xr_rt_make_icon_btn(bar, font_dir, NULL, "H1", 26, True, tb);
+
+	/* Font size step buttons (tahoma-9 / tahoma-11 / tahoma-13 / tahoma-16) */
+	tb->btn_smaller = xr_rt_make_icon_btn(bar, font_dir, "smaller.xpm", "A-", 24, False, tb);
+	tb->btn_larger = xr_rt_make_icon_btn(bar, font_dir, "larger.xpm", "A+", 24, False, tb);
+
+	/* Foreground color swatches */
 	xr_rt_make_color_btn(bar, "#0F172A", 0x0F172AFF, tb);
 	xr_rt_make_color_btn(bar, "#DC2626", 0xDC2626FF, tb);
 	xr_rt_make_color_btn(bar, "#2563EB", 0x2563EBFF, tb);
 	xr_rt_make_color_btn(bar, "#16A34A", 0x16A34AFF, tb);
 	xr_rt_make_color_btn(bar, "#D97706", 0xD97706FF, tb);
+
+	/* Markdown & HTML export buttons (copies formatted output to X11 clipboard) */
+	tb->btn_export_md = xr_rt_make_icon_btn(bar, font_dir, NULL, "MD", 26, False, tb);
+	tb->btn_export_html = xr_rt_make_icon_btn(bar, font_dir, NULL, "HTML", 34, False, tb);
+
+	tb->btn_import_md = xr_rt_make_icon_btn(bar, font_dir, NULL, "In-MD", 40, False, tb);
+	tb->btn_import_html = xr_rt_make_icon_btn(bar, font_dir, NULL, "In-HTML", 48, False, tb);
 
 	int editor_h = height > 28 ? height - 28 : 120;
 	Widget w = XtVaCreateManagedWidget("Richtext", richtextWidgetClass, grid,
@@ -2723,11 +3102,11 @@ ats_wnd xr_create_richtext(ats_wnd on, int width, int height) {
 		XtNborderWidth, 0,
 		XtNbackground, 0xFFFFFF,
 		NULL);
-
 	tb->richtext = w;
+	XtSetSensitive(tb->btn_undo, False);
+	XtSetSensitive(tb->btn_redo, False);
 	XtAddCallback(w, XtNcallback, xr_rt_sync_toolbar, tb);
 	XtAddCallback(w, XtNdestroyCallback, xr_free_state_cb, tb);
-
 	ats_clipboard_bind(w);
 	XawFocusInstall(w, False);
 	XtAddEventHandler(w, ButtonPressMask, False, xr_richtext_click_eh, NULL);

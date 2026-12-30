@@ -41,6 +41,11 @@ static void Redisplay(Widget w, XEvent *event, Region region);
 static void Destroy(Widget w);
 static Boolean SetValues(Widget current, Widget request, Widget new_w, ArgList args, Cardinal *num_args);
 
+static void rt_free_undo_entries(RtUndoEntry *arr, int count);
+static void rt_push_snapshot(RtUndoEntry **stack, int *count, int *cap, RichtextPart *rt);
+static void rt_record_undo(RichtextPart *rt);
+static void rt_restore_snapshot(RichtextWidget rw, RtUndoEntry *e);
+
 static void ActFocusIn(Widget w, XEvent *ev, String *p, Cardinal *n);
 static void ActFocusOut(Widget w, XEvent *ev, String *p, Cardinal *n);
 static void ActTabNext(Widget w, XEvent *ev, String *p, Cardinal *n);
@@ -55,10 +60,14 @@ static void ActToggleBold(Widget w, XEvent *ev, String *p, Cardinal *n);
 static void ActToggleItalic(Widget w, XEvent *ev, String *p, Cardinal *n);
 static void ActToggleUnderline(Widget w, XEvent *ev, String *p, Cardinal *n);
 static void ActToggleStrike(Widget w, XEvent *ev, String *p, Cardinal *n);
+static void ActUndo(Widget w, XEvent *ev, String *p, Cardinal *n);
+static void ActRedo(Widget w, XEvent *ev, String *p, Cardinal *n);
 
 static char defaultTranslations[] =
-"Shift<KeyDown>Tab:     tabPrev()\n\
+	"Shift<KeyDown>Tab:     tabPrev()\n\
 	 <KeyDown>Tab:          tabNext()\n\
+	 Ctrl<KeyDown>z:        undo()\n\
+	 Ctrl<KeyDown>y:        redo()\n\
 	 Ctrl<KeyDown>b:        toggleBold()\n\
 	 Ctrl<KeyDown>i:        toggleItalic()\n\
 	 Ctrl<KeyDown>u:        toggleUnderline()\n\
@@ -75,6 +84,8 @@ static char defaultTranslations[] =
 static XtActionsRec actionsList[] = {
 	{"tabNext",         ActTabNext},
 	{"tabPrev",         ActTabPrev},
+	{"undo",            ActUndo},
+	{"redo",            ActRedo},
 	{"toggleBold",      ActToggleBold},
 	{"toggleItalic",    ActToggleItalic},
 	{"toggleUnderline", ActToggleUnderline},
@@ -342,17 +353,19 @@ static bool rt_try_load_bdf_candidates(Display *dpy, XRenderPictFormat *a8,
 	return false;
 }
 
-static int rt_font_slot(uint8_t flags) {
-	if (flags & XAW_RT_HEADING) return 4;
-	if (flags & XAW_RT_MONO)    return 3;
-	if (flags & XAW_RT_ITALIC)  return 2;
-	if (flags & XAW_RT_BOLD)    return 1;
-	return 0;
+static int rt_font_slot(RichtextWidget rw, uint8_t flags) {
+	if (flags & XAW_RT_HEADING) return 7;
+	if (flags & XAW_RT_MONO)    return 6;
+	if (flags & XAW_RT_ITALIC)  return 5;
+	int tier = rw->richtext.font_tier;
+	if (tier < 0) tier = 0;
+	if (tier > 3) tier = 3;
+	return tier; /* 0=tahoma-9, 1=tahoma-11, 2=tahoma-13, 3=tahoma-16 */
 }
 
 static int rt_measure_span(RichtextWidget rw, const char *str, size_t len, uint8_t flags) {
 	if (!str || len == 0) return 0;
-	int slot = rt_font_slot(flags);
+	int slot = rt_font_slot(rw, flags);
 #ifdef HAVE_XFT
 	if (rw->richtext.xft_fonts[slot]) {
 		XGlyphInfo ext;
@@ -363,16 +376,17 @@ static int rt_measure_span(RichtextWidget rw, const char *str, size_t len, uint8
 #endif
 	RtXrFont *f = &rw->richtext.fonts[slot];
 	int total = 0;
+	int bold_extra = (flags & XAW_RT_BOLD) ? 1 : 0;
 	size_t i;
 	for (i = 0; i < len; i++) {
 		unsigned char ch = (unsigned char)str[i];
-		total += f->advances[ch] ? f->advances[ch] : 7;
+		total += (f->advances[ch] ? f->advances[ch] : 7) + bold_extra;
 	}
 	return total;
 }
 
 static void rt_font_metrics(RichtextWidget rw, uint8_t flags, int *ascent, int *descent) {
-	int slot = rt_font_slot(flags);
+	int slot = rt_font_slot(rw, flags);
 #ifdef HAVE_XFT
 	if (rw->richtext.xft_fonts[slot]) {
 		*ascent = rw->richtext.xft_fonts[slot]->ascent;
@@ -384,9 +398,63 @@ static void rt_font_metrics(RichtextWidget rw, uint8_t flags, int *ascent, int *
 	*descent = rw->richtext.fonts[slot].descent > 0 ? rw->richtext.fonts[slot].descent : 3;
 }
 
+static size_t rt_count_paragraphs(const RichtextPart *rt) {
+	size_t count = 1, i;
+	for (i = 0; i < rt->text_len; i++) {
+		if (rt->text[i] == '\n') count++;
+	}
+	return count;
+}
+
+static size_t rt_para_index_at(const RichtextPart *rt, size_t pos) {
+	size_t idx = 0, i;
+	if (pos > rt->text_len) pos = rt->text_len;
+	for (i = 0; i < pos; i++) {
+		if (rt->text[i] == '\n') idx++;
+	}
+	return idx;
+}
+
+static void rt_sync_para_aligns(RichtextPart *rt) {
+	size_t needed = rt_count_paragraphs(rt);
+	if (needed > rt->para_cap) {
+		size_t new_cap = needed + 16;
+		uint8_t *pa = realloc(rt->para_aligns, new_cap);
+		uint8_t *pl = realloc(rt->para_lists, new_cap);
+		if (!pa || !pl) return;
+		rt->para_aligns = pa;
+		rt->para_lists = pl;
+		rt->para_cap = new_cap;
+	}
+	if (needed > rt->para_count) {
+		memset(rt->para_aligns + rt->para_count, rt->active_align, needed - rt->para_count);
+		memset(rt->para_lists + rt->para_count, XAW_RT_LIST_NONE, needed - rt->para_count);
+	}
+	rt->para_count = needed;
+}
+
+static int rt_line_start_x(const RichtextWidget rw, const RtVisualLine *ln) {
+	int pad = (int)rw->threeD.shadow_width + RT_PAD_X;
+	if (ln->list_type != XAW_RT_LIST_NONE)
+		pad += RT_LIST_INDENT;
+	int inner_w = (int)rw->core.width - pad - ((int)rw->threeD.shadow_width + RT_PAD_X);
+	if (inner_w < 1) inner_w = 1;
+
+	if (ln->align == XAW_RT_ALIGN_CENTER) {
+		int x = pad + (inner_w - ln->width) / 2;
+		return x > pad ? x : pad;
+	}
+	if (ln->align == XAW_RT_ALIGN_RIGHT) {
+		int x = pad + inner_w - ln->width;
+		return x > pad ? x : pad;
+	}
+	return pad;
+}
+
 /* ============================================================================
  * Style Run Management & Word-Wrap Line Layout
  * ============================================================================ */
+
 static void rt_ensure_text_cap(RichtextPart *rt, size_t needed) {
 	if (needed + 1 <= rt->text_cap) return;
 	size_t cap = rt->text_cap ? rt->text_cap * 2 : 256;
@@ -442,12 +510,16 @@ static uint8_t rt_style_at(RichtextPart *rt, size_t pos, uint32_t *fg, uint32_t 
 static void rt_rebuild_layout(RichtextWidget rw) {
 	RichtextPart *rt = &rw->richtext;
 	Dimension sw = rw->threeD.shadow_width;
-	int inner_w = (int)rw->core.width - 2 * ((int)sw + RT_PAD_X);
-	if (inner_w < 40) inner_w = 40;
+	int base_inner_w = (int)rw->core.width - 2 * ((int)sw + RT_PAD_X);
+	if (base_inner_w < 40) base_inner_w = 40;
 
+	rt_sync_para_aligns(rt);
 	rt->line_count = 0;
 	int y = (int)sw + RT_PAD_Y;
 	size_t pos = 0;
+	size_t para_idx = 0;
+	int numbered_seq = 0;
+	Boolean is_first_line = True;
 
 	if (rt->text_len == 0) {
 		int asc = 11, desc = 3;
@@ -456,7 +528,10 @@ static void rt_rebuild_layout(RichtextWidget rw) {
 			rt->line_cap = 16;
 			rt->lines = malloc(rt->line_cap * sizeof(RtVisualLine));
 		}
-		rt->lines[0] = (RtVisualLine) {0, 0, y, asc + desc + 4, asc};
+		uint8_t al = (rt->para_count > 0) ? rt->para_aligns[0] : rt->active_align;
+		uint8_t lt = (rt->para_count > 0) ? rt->para_lists[0] : XAW_RT_LIST_NONE;
+		int seq = (lt == XAW_RT_LIST_NUMBERED) ? 1 : 0;
+		rt->lines[0] = (RtVisualLine) {0, 0, y, asc + desc + 4, asc, 0, al, lt, seq, True, True};
 		rt->line_count = 1;
 		rt->content_height = y + asc + desc + RT_PAD_Y;
 		rt->layout_dirty = False;
@@ -468,10 +543,26 @@ static void rt_rebuild_layout(RichtextWidget rw) {
 			rt->line_cap = rt->line_cap ? rt->line_cap * 2 : 32;
 			rt->lines = realloc(rt->lines, rt->line_cap * sizeof(RtVisualLine));
 		}
+
+		uint8_t cur_align = (para_idx < rt->para_count) ? rt->para_aligns[para_idx] : XAW_RT_ALIGN_LEFT;
+		uint8_t cur_list = (para_idx < rt->para_count) ? rt->para_lists[para_idx] : XAW_RT_LIST_NONE;
+
+		if (is_first_line) {
+			if (cur_list == XAW_RT_LIST_NUMBERED)
+				numbered_seq++;
+			else
+				numbered_seq = 0;
+		}
+
+		int list_indent = (cur_list != XAW_RT_LIST_NONE) ? RT_LIST_INDENT : 0;
+		int wrap_w = base_inner_w - list_indent;
+		if (wrap_w < 24) wrap_w = 24;
+
 		size_t line_start = pos;
 		size_t last_space = (size_t)-1;
 		int cur_x = 0;
 		int max_asc = 10, max_desc = 3;
+		Boolean wrapped = False;
 
 		while (pos < rt->text_len) {
 			if (rt->text[pos] == '\n')
@@ -484,9 +575,10 @@ static void rt_rebuild_layout(RichtextWidget rw) {
 			if (desc > max_desc) max_desc = desc;
 
 			int cw = rt_measure_span(rw, &rt->text[pos], 1, fl);
-			if (cur_x + cw > inner_w && pos > line_start) {
+			if (cur_x + cw > wrap_w && pos > line_start) {
 				if (last_space != (size_t)-1 && last_space > line_start)
 					pos = last_space + 1;
+				wrapped = True;
 				break;
 			}
 			if (rt->text[pos] == ' ' || rt->text[pos] == '\t')
@@ -496,20 +588,36 @@ static void rt_rebuild_layout(RichtextWidget rw) {
 		}
 
 		size_t line_len = pos - line_start;
+		int line_w = 0;
+		size_t k;
+		for (k = line_start; k < pos; k++) {
+			uint8_t fl = rt_style_at(rt, k, NULL, NULL);
+			line_w += rt_measure_span(rw, &rt->text[k], 1, fl);
+		}
+
 		int line_h = max_asc + max_desc + 4;
 		rt->lines[rt->line_count++] = (RtVisualLine) {
-			line_start, line_len, y, line_h, max_asc
+			line_start, line_len, y, line_h, max_asc, line_w,
+			cur_align, cur_list, numbered_seq, is_first_line, !wrapped
 		};
 		y += line_h;
+		is_first_line = False;
 
 		if (pos < rt->text_len && rt->text[pos] == '\n') {
 			pos++;
+			para_idx++;
+			is_first_line = True;
 			if (pos == rt->text_len) {
 				if (rt->line_count + 1 > rt->line_cap) {
 					rt->line_cap *= 2;
 					rt->lines = realloc(rt->lines, rt->line_cap * sizeof(RtVisualLine));
 				}
-				rt->lines[rt->line_count++] = (RtVisualLine) {pos, 0, y, line_h, max_asc};
+				uint8_t tail_align = (para_idx < rt->para_count) ? rt->para_aligns[para_idx] : rt->active_align;
+				uint8_t tail_list = (para_idx < rt->para_count) ? rt->para_lists[para_idx] : XAW_RT_LIST_NONE;
+				int tail_seq = (tail_list == XAW_RT_LIST_NUMBERED) ? (numbered_seq + 1) : 0;
+				rt->lines[rt->line_count++] = (RtVisualLine) {
+					pos, 0, y, line_h, max_asc, 0, tail_align, tail_list, tail_seq, True, True
+				};
 				y += line_h;
 				break;
 			}
@@ -611,7 +719,7 @@ static void rt_draw_span(RichtextWidget rw, int x, int baseline, int line_top, i
 	if (!str || len == 0) return;
 	Display *dpy = XtDisplay((Widget)rw);
 	RichtextPart *rt = &rw->richtext;
-	int slot = rt_font_slot(flags);
+	int slot = rt_font_slot(rw, flags);
 	int w_px = rt_measure_span(rw, str, len, flags);
 
 	if ((bg_rgba & 0xFF) != 0) {
@@ -635,12 +743,24 @@ static void rt_draw_span(RichtextWidget rw, int x, int baseline, int line_top, i
 	{
 		XRenderColor fg = rt_rgba_to_xr(fg_rgba);
 		XRenderFillRectangle(dpy, PictOpSrc, rt->brush_pic, &fg, 0, 0, 1, 1);
-		XRenderCompositeString8(dpy, PictOpOver, rt->brush_pic, rt->back_pic,
-			rt->a8_fmt, rt->fonts[slot].glyphset, 0, 0, x, baseline, str, (int)len);
-		/* Faux bold if dedicated bold BDF was not loaded */
-		if ((flags & XAW_RT_BOLD) && (!rt->fonts[1].owned || rt->fonts[1].ascent == rt->fonts[0].ascent)) {
-			XRenderCompositeString8(dpy, PictOpOver, rt->brush_pic, rt->back_pic,
-				rt->a8_fmt, rt->fonts[slot].glyphset, 0, 0, x + 1, baseline, str, (int)len);
+
+		RtXrFont *f = &rt->fonts[slot];
+		int gx = x;
+		int bold_extra = (flags & XAW_RT_BOLD) ? 1 : 0;
+		size_t ci;
+		for (ci = 0; ci < len; ci++) {
+			unsigned char ch = (unsigned char)str[ci];
+			int cw = (f->advances[ch] ? f->advances[ch] : 7) + bold_extra;
+			if (ch >= 32) {
+				char c_str = (char)ch;
+				XRenderCompositeString8(dpy, PictOpOver, rt->brush_pic, rt->back_pic,
+					rt->a8_fmt, f->glyphset, 0, 0, gx, baseline, &c_str, 1);
+				if (flags & XAW_RT_BOLD) {
+					XRenderCompositeString8(dpy, PictOpOver, rt->brush_pic, rt->back_pic,
+						rt->a8_fmt, f->glyphset, 0, 0, gx + 1, baseline, &c_str, 1);
+				}
+			}
+			gx += cw;
 		}
 	}
 
@@ -676,7 +796,7 @@ static size_t rt_hit_test(RichtextWidget rw, int click_x, int click_y) {
 	}
 
 	RtVisualLine *ln = &rt->lines[line_idx];
-	int x = (int)rw->threeD.shadow_width + RT_PAD_X;
+	int x = rt_line_start_x(rw, ln);
 	size_t p = ln->start;
 	size_t end = ln->start + ln->len;
 
@@ -727,6 +847,9 @@ static void Initialize(Widget req, Widget new_w, ArgList args, Cardinal *num_arg
 	rt->focused = False;
 	rt->dragging = False;
 	rt->layout_dirty = True;
+	rt->font_tier = 1;
+	rt->active_align = XAW_RT_ALIGN_LEFT;
+	rt_sync_para_aligns(rt);
 
 	if (rt->initial_string && *rt->initial_string)
 		XawRichtextAppendSpan(new_w, rt->initial_string, XAW_RT_NORMAL, rt->active_fg, 0);
@@ -758,17 +881,19 @@ static void Realize(Widget w, XtValueMask *value_mask, XSetWindowAttributes *att
 	XFreePixmap(dpy, pm1);
 
 	/* Load pure XRender BDF fonts via XrLoadBDFFont with lightweight fallback */
-	/* Prefer tahoma-9 / tahoma-16 BDF fonts, falling back to helv*.bdf or 8x12 */
-	const char *slot_candidates[5][3] = {
-		{"tahoma-9.bdf",  "helvR12.bdf",  NULL}, /* 0: Normal */
-		{"tahoma-9.bdf",  "helvB10.bdf",  NULL}, /* 1: Bold */
-		{"helvO10.bdf",   "tahoma-9.bdf", NULL}, /* 2: Italic */
-		{"tahoma-9.bdf",  "helvR10.bdf",  NULL}, /* 3: Monospace / UI */
-		{"tahoma-16.bdf", "helvBO10.bdf", NULL}  /* 4: Heading */
+	const char *slot_candidates[8][3] = {
+		{"tahoma-9.bdf",  "helvR10.bdf",  NULL}, /* 0: Size 9 */
+		{"tahoma-11.bdf", "helvR12.bdf",  NULL}, /* 1: Size 11 (Default) */
+		{"tahoma-13.bdf", "helvR12.bdf",  NULL}, /* 2: Size 13 */
+		{"tahoma-16.bdf", "helvBO10.bdf", NULL}, /* 3: Size 16 */
+		{"tahoma-11.bdf", "helvB10.bdf",  NULL}, /* 4: Bold */
+		{"helvO10.bdf",   "tahoma-11.bdf",NULL}, /* 5: Italic */
+		{"tahoma-9.bdf",  "helvR10.bdf",  NULL}, /* 6: Monospace */
+		{"tahoma-16.bdf", "helvBO10.bdf", NULL}  /* 7: Heading */
 	};
 
 	int i;
-	for (i = 0; i < 5; i++) {
+	for (i = 0; i < 8; i++) {
 		if (!rt_try_load_bdf_candidates(dpy, rt->a8_fmt, rt->font_dir, slot_candidates[i], &rt->fonts[i]))
 			rt_init_fallback_font(dpy, rt->a8_fmt, &rt->fonts[i]);
 	}
@@ -834,16 +959,49 @@ static void Redisplay(Widget w, XEvent *event, Region region) {
 		int draw_y = ln->y - rt->scroll_y;
 		if (draw_y + ln->height < (int)sw) continue;
 		if (draw_y > (int)height - (int)sw) break;
-
 		int baseline = draw_y + ln->ascent + 2;
-		int cur_x = base_x;
+		int cur_x = rt_line_start_x(rw, ln);
 		size_t p = ln->start;
 		size_t line_end = ln->start + ln->len;
+
+		/* Draw bullet dot or numbered prefix in the left list gutter */
+		if (ln->first_line && ln->list_type != XAW_RT_LIST_NONE) {
+			int marker_x = ((int)sw + RT_PAD_X) + 4;
+			if (ln->list_type == XAW_RT_LIST_BULLET) {
+				XRenderColor dot_col = rt_rgba_to_xr(0x0F172AFF);
+				int dot_y = draw_y + ln->ascent - 3;
+				XRenderFillRectangle(dpy, PictOpSrc, rt->back_pic, &dot_col,
+					marker_x + 4, dot_y, 4, 4);
+			} else if (ln->list_type == XAW_RT_LIST_NUMBERED) {
+				char num_buf[24];
+				int nlen = snprintf(num_buf, sizeof(num_buf), "%d.", ln->list_index);
+				if (nlen > 0) {
+					rt_draw_span(rw, marker_x, baseline, draw_y, ln->height,
+						num_buf, (size_t)nlen, XAW_RT_NORMAL, 0x0F172AFF, 0);
+				}
+			}
+		}
+
+		/* Compute per-space stretch for full justification on wrapped lines */
+		int list_indent = (ln->list_type != XAW_RT_LIST_NONE) ? RT_LIST_INDENT : 0;
+		int inner_w = (int)width - 2 * base_x - list_indent;
+		int space_count = 0, extra_px = 0;
+		if (ln->align == XAW_RT_ALIGN_JUSTIFY && !ln->hard_break && inner_w > ln->width) {
+			size_t sp;
+			for (sp = ln->start; sp < line_end; sp++) {
+				if (rt->text[sp] == ' ') space_count++;
+			}
+			if (space_count > 0)
+				extra_px = inner_w - ln->width;
+		}
+		int space_seen = 0;
 
 		while (p < line_end) {
 			uint32_t fg = rt->active_fg, bg_c = 0;
 			uint8_t fl = rt_style_at(rt, p, &fg, &bg_c);
 			bool in_sel = (rt->sel_end > rt->sel_start && p >= rt->sel_start && p < rt->sel_end);
+			if (space_count > 0)
+				cur_x += (extra_px / space_count) + (space_seen < (extra_px % space_count) ? 1 : 0);
 
 			size_t run_end = p + 1;
 			while (run_end < line_end) {
@@ -874,11 +1032,16 @@ static void Redisplay(Widget w, XEvent *event, Region region) {
 					(line_end < rt->text_len && rt->text[line_end] == '\n')))));
 
 		if (rt->focused && rt->editable && cursor_on_line) {
-			int cx = base_x;
+			int cx = rt_line_start_x(rw, ln);
 			size_t cp = ln->start;
+			int c_sp = 0;
 			while (cp < rt->cursor_pos && cp < line_end) {
 				uint8_t fl = rt_style_at(rt, cp, NULL, NULL);
 				cx += rt_measure_span(rw, &rt->text[cp], 1, fl);
+				if (space_count > 0 && rt->text[cp] == ' ') {
+					cx += (extra_px / space_count) + (c_sp < (extra_px % space_count) ? 1 : 0);
+					c_sp++;
+				}
 				cp++;
 			}
 			XRenderColor caret_col = rt_rgba_to_xr(0x0F172AFF);
@@ -929,6 +1092,101 @@ static Boolean SetValues(Widget current, Widget request, Widget new_w, ArgList a
 	return redraw;
 }
 
+static void rt_free_undo_entries(RtUndoEntry *arr, int count) {
+	int i;
+	if (!arr) return;
+	for (i = 0; i < count; i++) {
+		free(arr[i].text);
+		free(arr[i].runs);
+		free(arr[i].para_aligns);
+		free(arr[i].para_lists);
+	}
+}
+
+static void rt_push_snapshot(RtUndoEntry **stack, int *count, int *cap, RichtextPart *rt) {
+	if (*count >= 64) {
+		free((*stack)[0].text);
+		free((*stack)[0].runs);
+		free((*stack)[0].para_aligns);
+		free((*stack)[0].para_lists);
+		memmove(&(*stack)[0], &(*stack)[1], (size_t)(*count - 1) * sizeof(RtUndoEntry));
+		(*count)--;
+	}
+	if (*count + 1 > *cap) {
+		*cap = *cap ? *cap * 2 : 16;
+		*stack = realloc(*stack, (size_t)(*cap) * sizeof(RtUndoEntry));
+	}
+	RtUndoEntry e = {0};
+	e.text_len = rt->text_len;
+	e.text = malloc(rt->text_len + 1);
+	if (e.text) {
+		if (rt->text && rt->text_len > 0)
+			memcpy(e.text, rt->text, rt->text_len);
+		e.text[rt->text_len] = '\0';
+	}
+	e.run_count = rt->run_count;
+	if (rt->run_count > 0 && rt->runs) {
+		e.runs = malloc(rt->run_count * sizeof(RtStyleRun));
+		if (e.runs)
+			memcpy(e.runs, rt->runs, rt->run_count * sizeof(RtStyleRun));
+	}
+	e.para_count = rt->para_count;
+	if (rt->para_count > 0 && rt->para_aligns) {
+		e.para_aligns = malloc(rt->para_count * sizeof(uint8_t));
+		if (e.para_aligns)
+			memcpy(e.para_aligns, rt->para_aligns, rt->para_count * sizeof(uint8_t));
+	}
+	if (rt->para_count > 0 && rt->para_lists) {
+		e.para_lists = malloc(rt->para_count * sizeof(uint8_t));
+		if (e.para_lists)
+			memcpy(e.para_lists, rt->para_lists, rt->para_count * sizeof(uint8_t));
+	}
+	e.cursor_pos = rt->cursor_pos;
+	(*stack)[(*count)++] = e;
+}
+
+static void rt_restore_snapshot(RichtextWidget rw, RtUndoEntry *e) {
+	RichtextPart *rt = &rw->richtext;
+	rt_ensure_text_cap(rt, e->text_len);
+	if (e->text && e->text_len > 0)
+		memcpy(rt->text, e->text, e->text_len);
+	rt->text_len = e->text_len;
+	rt->text[rt->text_len] = '\0';
+
+	rt_ensure_run_cap(rt, e->run_count);
+	if (e->runs && e->run_count > 0)
+		memcpy(rt->runs, e->runs, e->run_count * sizeof(RtStyleRun));
+	rt->run_count = e->run_count;
+
+	if (e->para_count > rt->para_cap) {
+		rt->para_cap = e->para_count + 16;
+		rt->para_aligns = realloc(rt->para_aligns, rt->para_cap * sizeof(uint8_t));
+		rt->para_lists = realloc(rt->para_lists, rt->para_cap * sizeof(uint8_t));
+	}
+	if (e->para_aligns && e->para_count > 0 && rt->para_aligns) {
+		memcpy(rt->para_aligns, e->para_aligns, e->para_count * sizeof(uint8_t));
+		if (e->para_lists && rt->para_lists)
+			memcpy(rt->para_lists, e->para_lists, e->para_count * sizeof(uint8_t));
+		else if (rt->para_lists)
+			memset(rt->para_lists, XAW_RT_LIST_NONE, e->para_count * sizeof(uint8_t));
+		rt->para_count = e->para_count;
+	} else {
+		rt->para_count = 0;
+		rt_sync_para_aligns(rt);
+	}
+
+	rt->cursor_pos = e->cursor_pos <= rt->text_len ? e->cursor_pos : rt->text_len;
+	rt->sel_start = rt->sel_end = rt->sel_anchor = rt->cursor_pos;
+	size_t pi = rt_para_index_at(rt, rt->cursor_pos);
+	if (pi < rt->para_count)
+		rt->active_align = rt->para_aligns[pi];
+
+	rt->layout_dirty = True;
+	rt_ensure_cursor_visible(rw);
+	rt_request_redraw((Widget)rw);
+	rt_notify_changed(rw);
+}
+
 static void Destroy(Widget w) {
 	RichtextWidget rw = (RichtextWidget)w;
 	RichtextPart *rt = &rw->richtext;
@@ -936,7 +1194,7 @@ static void Destroy(Widget w) {
 	int i;
 
 	if (dpy) {
-		for (i = 0; i < 5; i++) {
+		for (i = 0; i < 8; i++) {
 			if (rt->fonts[i].glyphset) {
 				XRenderFreeGlyphSet(dpy, rt->fonts[i].glyphset);
 				rt->fonts[i].glyphset = 0;
@@ -962,7 +1220,15 @@ static void Destroy(Widget w) {
 
 	free(rt->text);
 	free(rt->runs);
+	free(rt->para_aligns);
+	free(rt->para_lists);
 	free(rt->lines);
+	rt_free_undo_entries(rt->undo_stack, rt->undo_count);
+	rt_free_undo_entries(rt->redo_stack, rt->redo_count);
+	free(rt->undo_stack);
+	free(rt->redo_stack);
+	rt->undo_stack = NULL;
+	rt->redo_stack = NULL;
 }
 
 /* ============================================================================
@@ -997,6 +1263,139 @@ static void ActTabPrev(Widget w, XEvent *ev, String *p, Cardinal *n) {
 	(void)p; (void)n;
 	XawFocusPrevious(w, tm);
 }
+static void ActUndo(Widget w, XEvent *ev, String *p, Cardinal *n) {
+	(void)ev; (void)p; (void)n;
+	XawRichtextUndo(w);
+}
+
+static void ActRedo(Widget w, XEvent *ev, String *p, Cardinal *n) {
+	(void)ev; (void)p; (void)n;
+	XawRichtextRedo(w);
+}
+
+void XawRichtextUndo(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+	if (rt->undo_count <= 0) return;
+
+	rt_push_snapshot(&rt->redo_stack, &rt->redo_count, &rt->redo_cap, rt);
+	RtUndoEntry e = rt->undo_stack[--rt->undo_count];
+	rt->in_undo_redo = True;
+	rt_restore_snapshot(rw, &e);
+	rt->in_undo_redo = False;
+	free(e.text);
+	free(e.runs);
+	free(e.para_aligns);
+	free(e.para_lists);
+}
+
+void XawRichtextRedo(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+	if (rt->redo_count <= 0) return;
+
+	rt_push_snapshot(&rt->undo_stack, &rt->undo_count, &rt->undo_cap, rt);
+	RtUndoEntry e = rt->redo_stack[--rt->redo_count];
+	rt->in_undo_redo = True;
+	rt_restore_snapshot(rw, &e);
+	rt->in_undo_redo = False;
+	free(e.text);
+	free(e.runs);
+	free(e.para_aligns);
+	free(e.para_lists);
+}
+
+Boolean XawRichtextCanUndo(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return False;
+	return ((RichtextWidget)w)->richtext.undo_count > 0;
+}
+
+Boolean XawRichtextCanRedo(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return False;
+	return ((RichtextWidget)w)->richtext.redo_count > 0;
+}
+
+void XawRichtextStepFontSize(Widget w, int delta) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	int next = rw->richtext.font_tier + delta;
+	if (next < 0) next = 0;
+	if (next > 3) next = 3;
+	if (next != rw->richtext.font_tier) {
+		rw->richtext.font_tier = next;
+		rw->richtext.layout_dirty = True;
+		rt_ensure_cursor_visible(rw);
+		rt_request_redraw(w);
+	}
+}
+
+static Boolean rt_is_word_char(unsigned char c) {
+	return isalnum(c) || c == '_';
+}
+
+static void rt_word_bounds_at(const RichtextPart *rt, size_t pos, size_t *out_s, size_t *out_e) {
+	if (!rt || rt->text_len == 0) {
+		*out_s = *out_e = 0;
+		return;
+	}
+	if (pos >= rt->text_len)
+		pos = rt->text_len - 1;
+
+	size_t s = pos, e = pos + 1;
+	unsigned char ch = (unsigned char)rt->text[pos];
+
+	if (ch == '\n') {
+		*out_s = pos;
+		*out_e = pos + 1;
+		return;
+	}
+	if (rt_is_word_char(ch)) {
+		while (s > 0 && rt_is_word_char((unsigned char)rt->text[s - 1])) s--;
+		while (e < rt->text_len && rt_is_word_char((unsigned char)rt->text[e])) e++;
+	} else if (ch == ' ' || ch == '\t') {
+		while (s > 0 && (rt->text[s - 1] == ' ' || rt->text[s - 1] == '\t')) s--;
+		while (e < rt->text_len && (rt->text[e] == ' ' || rt->text[e] == '\t')) e++;
+	} else {
+		/* Punctuation run */
+		while (s > 0) {
+			unsigned char prev = (unsigned char)rt->text[s - 1];
+			if (rt_is_word_char(prev) || isspace(prev)) break;
+			s--;
+		}
+		while (e < rt->text_len) {
+			unsigned char next = (unsigned char)rt->text[e];
+			if (rt_is_word_char(next) || isspace(next)) break;
+			e++;
+		}
+	}
+	*out_s = s;
+	*out_e = e;
+}
+
+static void rt_para_bounds_at(const RichtextPart *rt, size_t pos, size_t *out_s, size_t *out_e) {
+	if (!rt || rt->text_len == 0) {
+		*out_s = *out_e = 0;
+		return;
+	}
+	if (pos > rt->text_len)
+		pos = rt->text_len;
+	if (pos == rt->text_len && pos > 0 && rt->text[pos - 1] != '\n')
+		pos--;
+
+	size_t s = pos;
+	size_t e = pos;
+	while (s > 0 && rt->text[s - 1] != '\n')
+		s--;
+	while (e < rt->text_len && rt->text[e] != '\n')
+		e++;
+	if (e < rt->text_len && rt->text[e] == '\n')
+		e++; /* Include trailing newline so triple-click + Cut/Delete removes the full line cleanly */
+
+	*out_s = s;
+	*out_e = e;
+}
 
 static void ActBtnDown(Widget w, XEvent *ev, String *p, Cardinal *n) {
 	(void)p; (void)n;
@@ -1006,11 +1405,41 @@ static void ActBtnDown(Widget w, XEvent *ev, String *p, Cardinal *n) {
 
 	Time tm = ev->xbutton.time;
 	XawAcceptFocus(w, &tm);
+	rt->focused = True;
+
+	int dx = ev->xbutton.x - rt->last_click_x;
+	int dy = ev->xbutton.y - rt->last_click_y;
+	if (rt->last_click_time != CurrentTime && tm >= rt->last_click_time &&
+		(tm - rt->last_click_time) <= 400 && (dx * dx + dy * dy) <= 16) {
+		rt->click_count = (rt->click_count % 3) + 1;
+	} else {
+		rt->click_count = 1;
+	}
+	rt->last_click_time = tm;
+	rt->last_click_x = ev->xbutton.x;
+	rt->last_click_y = ev->xbutton.y;
 
 	size_t pos = rt_hit_test(rw, ev->xbutton.x, ev->xbutton.y);
-	rt->cursor_pos = pos;
-	rt->sel_anchor = pos;
-	rt->sel_start = rt->sel_end = pos;
+	if (rt->click_count == 2) {
+		size_t ws = 0, we = 0;
+		rt_word_bounds_at(rt, pos, &ws, &we);
+		rt->sel_start = rt->sel_anchor = rt->click_anchor_s = ws;
+		rt->sel_end = rt->cursor_pos = rt->click_anchor_e = we;
+	} else if (rt->click_count == 3) {
+		size_t ps = 0, pe = 0;
+		rt_para_bounds_at(rt, pos, &ps, &pe);
+		rt->sel_start = rt->sel_anchor = rt->click_anchor_s = ps;
+		rt->sel_end = rt->cursor_pos = rt->click_anchor_e = pe;
+	} else {
+		rt->cursor_pos = pos;
+		rt->sel_anchor = rt->click_anchor_s = rt->click_anchor_e = pos;
+		rt->sel_start = rt->sel_end = pos;
+	}
+
+	size_t pi = rt_para_index_at(rt, rt->cursor_pos);
+	if (pi < rt->para_count)
+		rt->active_align = rt->para_aligns[pi];
+
 	rt->dragging = True;
 	rt_notify_changed(rw);
 	rt_request_redraw(w);
@@ -1023,14 +1452,37 @@ static void ActBtnMotion(Widget w, XEvent *ev, String *p, Cardinal *n) {
 	if (!rt->dragging || !ev || ev->type != MotionNotify) return;
 
 	size_t pos = rt_hit_test(rw, ev->xmotion.x, ev->xmotion.y);
-	rt->cursor_pos = pos;
-	if (pos < rt->sel_anchor) {
-		rt->sel_start = pos;
-		rt->sel_end = rt->sel_anchor;
+	if (rt->click_count == 2) {
+		size_t ws = 0, we = 0;
+		rt_word_bounds_at(rt, pos, &ws, &we);
+		if (ws < rt->click_anchor_s) {
+			rt->sel_start = rt->cursor_pos = ws;
+			rt->sel_end = rt->click_anchor_e;
+		} else {
+			rt->sel_start = rt->click_anchor_s;
+			rt->sel_end = rt->cursor_pos = we;
+		}
+	} else if (rt->click_count == 3) {
+		size_t ps = 0, pe = 0;
+		rt_para_bounds_at(rt, pos, &ps, &pe);
+		if (ps < rt->click_anchor_s) {
+			rt->sel_start = rt->cursor_pos = ps;
+			rt->sel_end = rt->click_anchor_e;
+		} else {
+			rt->sel_start = rt->click_anchor_s;
+			rt->sel_end = rt->cursor_pos = pe;
+		}
 	} else {
-		rt->sel_start = rt->sel_anchor;
-		rt->sel_end = pos;
+		rt->cursor_pos = pos;
+		if (pos < rt->sel_anchor) {
+			rt->sel_start = pos;
+			rt->sel_end = rt->sel_anchor;
+		} else {
+			rt->sel_start = rt->sel_anchor;
+			rt->sel_end = pos;
+		}
 	}
+
 	rt_ensure_cursor_visible(rw);
 	rt_request_redraw(w);
 }
@@ -1160,15 +1612,40 @@ static void ActKey(Widget w, XEvent *ev, String *p, Cardinal *n) {
 
 	if (ks == XK_BackSpace) {
 		if (rt->sel_end > rt->sel_start) {
+			rt_record_undo(rt);
 			XawRichtextDeleteRange(w, rt->sel_start, rt->sel_end);
-		} else if (rt->cursor_pos > 0) {
-			XawRichtextDeleteRange(w, rt->cursor_pos - 1, rt->cursor_pos);
+		} else {
+			rt_sync_para_aligns(rt);
+			size_t pi = rt_para_index_at(rt, rt->cursor_pos);
+			Boolean at_para_start = (rt->cursor_pos == 0 || rt->text[rt->cursor_pos - 1] == '\n');
+			if (at_para_start && pi < rt->para_count && rt->para_lists[pi] != XAW_RT_LIST_NONE) {
+				rt_record_undo(rt);
+				rt->para_lists[pi] = XAW_RT_LIST_NONE;
+				rt->layout_dirty = True;
+				rt_request_redraw(w);
+				rt_notify_changed(rw);
+				return;
+			}
+
+			if (rt->cursor_pos > 0) {
+				if (rt->text[rt->cursor_pos - 1] == '\n' && pi > 0 && pi < rt->para_count) {
+					/* Merging paragraph pi into pi - 1: shift metadata arrays down */
+					memmove(&rt->para_aligns[pi], &rt->para_aligns[pi + 1],
+						(rt->para_count - pi - 1) * sizeof(uint8_t));
+					memmove(&rt->para_lists[pi], &rt->para_lists[pi + 1],
+						(rt->para_count - pi - 1) * sizeof(uint8_t));
+					rt->para_count--;
+				}
+
+				XawRichtextDeleteRange(w, rt->cursor_pos - 1, rt->cursor_pos);
+			}
 		}
 		return;
 	}
 
 	if (ks == XK_Delete) {
 		if (rt->sel_end > rt->sel_start) {
+			rt_record_undo(rt);
 			XawRichtextDeleteRange(w, rt->sel_start, rt->sel_end);
 		} else if (rt->cursor_pos < rt->text_len) {
 			XawRichtextDeleteRange(w, rt->cursor_pos, rt->cursor_pos + 1);
@@ -1177,16 +1654,58 @@ static void ActKey(Widget w, XEvent *ev, String *p, Cardinal *n) {
 	}
 
 	if (ks == XK_Return || ks == XK_KP_Enter) {
-		if (rt->sel_end > rt->sel_start)
+		if (rt->sel_end > rt->sel_start) {
+			rt_record_undo(rt);
 			XawRichtextDeleteRange(w, rt->sel_start, rt->sel_end);
+		}
+
+		rt_sync_para_aligns(rt);
+		size_t pi = rt_para_index_at(rt, rt->cursor_pos);
+		uint8_t cur_list = (pi < rt->para_count) ? rt->para_lists[pi] : XAW_RT_LIST_NONE;
+
+		/* If pressing Enter on an empty list item, exit list mode instead of adding another bullet */
+		if (cur_list != XAW_RT_LIST_NONE) {
+			size_t line_s = rt->cursor_pos;
+			while (line_s > 0 && rt->text[line_s - 1] != '\n')
+				line_s--;
+
+			if (line_s == rt->cursor_pos) {
+				rt_record_undo(rt);
+				rt->para_lists[pi] = XAW_RT_LIST_NONE;
+				rt->layout_dirty = True;
+				rt_request_redraw(w);
+				rt_notify_changed(rw);
+				return;
+			}
+		}
+
+		size_t old_count = rt->para_count;
 		XawRichtextInsertText(w, rt->cursor_pos, "\n", 1);
+		rt_sync_para_aligns(rt);
+		if (pi + 1 < rt->para_count) {
+			if (old_count > pi + 1) {
+				memmove(&rt->para_aligns[pi + 2], &rt->para_aligns[pi + 1],
+					(old_count - (pi + 1)) * sizeof(uint8_t));
+				memmove(&rt->para_lists[pi + 2], &rt->para_lists[pi + 1],
+					(old_count - (pi + 1)) * sizeof(uint8_t));
+			}
+
+			rt->para_aligns[pi + 1] = rt->para_aligns[pi];
+			rt->para_lists[pi + 1] = cur_list;
+			rt->layout_dirty = True;
+			rt_request_redraw(w);
+			rt_notify_changed(rw);
+		}
 		return;
 	}
 
 	if (len > 0 && (unsigned char)buf[0] >= 0x20 && (unsigned char)buf[0] != 0x7F) {
 		buf[len] = '\0';
-		if (rt->sel_end > rt->sel_start)
+		if (rt->sel_end > rt->sel_start) {
+			rt_record_undo(rt);
 			XawRichtextDeleteRange(w, rt->sel_start, rt->sel_end);
+		}
+
 		XawRichtextInsertText(w, rt->cursor_pos, buf, len);
 	}
 }
@@ -1334,28 +1853,137 @@ void XawRichtextDeleteRange(Widget w, size_t start, size_t end) {
 	rt_notify_changed(rw);
 }
 
+static Boolean rt_target_range(const RichtextPart *rt, Boolean whole_para,
+	size_t *out_start, size_t *out_end) {
+	if (rt->sel_end > rt->sel_start) {
+		*out_start = rt->sel_start;
+		*out_end = rt->sel_end;
+		return True;
+	}
+	if (rt->text_len == 0)
+		return False;
+
+	if (whole_para) {
+		size_t s = rt->cursor_pos;
+		size_t e = rt->cursor_pos;
+		while (s > 0 && rt->text[s - 1] != '\n') s--;
+		while (e < rt->text_len && rt->text[e] != '\n') e++;
+		if (e > s) {
+			*out_start = s;
+			*out_end = e;
+			return True;
+		}
+		return False;
+	}
+
+	/* Check word under or immediately adjacent to caret */
+	size_t pos = rt->cursor_pos;
+	if (pos == rt->text_len && pos > 0) pos--;
+	if (isspace((unsigned char)rt->text[pos]) && rt->cursor_pos > 0 &&
+		!isspace((unsigned char)rt->text[rt->cursor_pos - 1])) {
+		pos = rt->cursor_pos - 1;
+	}
+	if (isspace((unsigned char)rt->text[pos]))
+		return False;
+
+	size_t s = pos, e = pos + 1;
+	while (s > 0 && !isspace((unsigned char)rt->text[s - 1])) s--;
+	while (e < rt->text_len && !isspace((unsigned char)rt->text[e])) e++;
+	*out_start = s;
+	*out_end = e;
+	return True;
+}
+
+static void rt_carve_run_range(RichtextPart *rt, size_t start, size_t end) {
+	size_t i = 0;
+	while (i < rt->run_count) {
+		size_t rs = rt->runs[i].start;
+		size_t re = rs + rt->runs[i].len;
+		if (re <= start || rs >= end) {
+			i++;
+			continue;
+		}
+		if (rs >= start && re <= end) {
+			/* Completely covered: remove run */
+			memmove(&rt->runs[i], &rt->runs[i + 1], (rt->run_count - i - 1) * sizeof(RtStyleRun));
+			rt->run_count--;
+			continue;
+		}
+		if (rs < start && re > end) {
+			/* Split into left [rs, start) and right [end, re) */
+			RtStyleRun right = rt->runs[i];
+			rt->runs[i].len = start - rs;
+			right.start = end;
+			right.len = re - end;
+			rt_ensure_run_cap(rt, rt->run_count + 1);
+			memmove(&rt->runs[i + 2], &rt->runs[i + 1], (rt->run_count - i - 1) * sizeof(RtStyleRun));
+			rt->runs[i + 1] = right;
+			rt->run_count++;
+			i += 2;
+			continue;
+		}
+		if (rs < start) {
+			rt->runs[i].len = start - rs;
+		} else {
+			rt->runs[i].start = end;
+			rt->runs[i].len = re - end;
+		}
+		i++;
+	}
+}
+
+static void rt_insert_sorted_run(RichtextPart *rt, RtStyleRun run) {
+	if (run.len == 0) return;
+	rt_ensure_run_cap(rt, rt->run_count + 1);
+	size_t ins = 0;
+	while (ins < rt->run_count && rt->runs[ins].start < run.start)
+		ins++;
+	if (ins < rt->run_count)
+		memmove(&rt->runs[ins + 1], &rt->runs[ins], (rt->run_count - ins) * sizeof(RtStyleRun));
+	rt->runs[ins] = run;
+	rt->run_count++;
+}
+
 void XawRichtextToggleStyle(Widget w, uint8_t flag_bit) {
 	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
 	RichtextWidget rw = (RichtextWidget)w;
 	RichtextPart *rt = &rw->richtext;
 
 	rt->active_flags ^= flag_bit;
-	if (rt->sel_end > rt->sel_start) {
+	size_t s = 0, e = 0;
+	if (rt_target_range(rt, (flag_bit & XAW_RT_HEADING) != 0, &s, &e)) {
+		rt_record_undo(rt);
+		uint8_t first_fl = rt_style_at(rt, s, NULL, NULL);
+		Boolean turn_on = (first_fl & flag_bit) == 0;
+
+		/* Snapshot per-character styles before carving overlapping runs */
+		size_t span_len = e - s;
+		RtStyleRun *updated = malloc(span_len * sizeof(RtStyleRun));
+		if (!updated) return;
+
 		size_t p;
-		for (p = rt->sel_start; p < rt->sel_end; p++) {
+		for (p = s; p < e; p++) {
 			uint32_t fg = rt->active_fg, bg = rt->active_bg;
 			uint8_t fl = rt_style_at(rt, p, &fg, &bg);
-			rt_ensure_run_cap(rt, rt->run_count + 1);
-			rt->runs[rt->run_count++] = (RtStyleRun) {
+			updated[p - s] = (RtStyleRun) {
 				.start = p,
 				.len = 1,
-				.flags = (uint8_t)(fl ^ flag_bit),
+				.flags = turn_on ? (uint8_t)(fl | flag_bit) : (uint8_t)(fl & ~flag_bit),
 				.fg_rgba = fg,
 				.bg_rgba = bg
 			};
 		}
+
+		rt_carve_run_range(rt, s, e);
+		for (p = 0; p < span_len; p++)
+			rt_insert_sorted_run(rt, updated[p]);
+		free(updated);
+
+		if (turn_on) rt->active_flags |= flag_bit;
+		else         rt->active_flags &= (uint8_t)~flag_bit;
 		rt_normalize_runs(rt);
 		rt->layout_dirty = True;
+		rt_ensure_cursor_visible(rw);
 		rt_request_redraw(w);
 		rt_notify_changed(rw);
 	}
@@ -1368,12 +1996,18 @@ void XawRichtextSetSelectionColor(Widget w, uint32_t fg_rgba, uint32_t bg_rgba) 
 
 	rt->active_fg = fg_rgba;
 	rt->active_bg = bg_rgba;
-	if (rt->sel_end > rt->sel_start) {
+	size_t s = 0, e = 0;
+	if (rt_target_range(rt, False, &s, &e)) {
+		rt_record_undo(rt);
+
+		size_t span_len = e - s;
+		RtStyleRun *updated = malloc(span_len * sizeof(RtStyleRun));
+		if (!updated) return;
+
 		size_t p;
-		for (p = rt->sel_start; p < rt->sel_end; p++) {
+		for (p = s; p < e; p++) {
 			uint8_t fl = rt_style_at(rt, p, NULL, NULL);
-			rt_ensure_run_cap(rt, rt->run_count + 1);
-			rt->runs[rt->run_count++] = (RtStyleRun) {
+			updated[p - s] = (RtStyleRun) {
 				.start = p,
 				.len = 1,
 				.flags = fl,
@@ -1381,6 +2015,12 @@ void XawRichtextSetSelectionColor(Widget w, uint32_t fg_rgba, uint32_t bg_rgba) 
 				.bg_rgba = bg_rgba
 			};
 		}
+
+		rt_carve_run_range(rt, s, e);
+		for (p = 0; p < span_len; p++)
+			rt_insert_sorted_run(rt, updated[p]);
+		free(updated);
+
 		rt_normalize_runs(rt);
 		rt_request_redraw(w);
 		rt_notify_changed(rw);
@@ -1411,4 +2051,632 @@ void XawRichtextSetCursor(Widget w, size_t pos) {
 	rw->richtext.sel_start = rw->richtext.sel_end = rw->richtext.sel_anchor = pos;
 	rt_ensure_cursor_visible(rw);
 	rt_request_redraw(w);
+}
+
+static void rt_record_undo(RichtextPart *rt) {
+	if (rt->in_undo_redo) return;
+	rt_push_snapshot(&rt->undo_stack, &rt->undo_count, &rt->undo_cap, rt);
+	rt_free_undo_entries(rt->redo_stack, rt->redo_count);
+	rt->redo_count = 0;
+}
+
+void XawRichtextSetAlignment(Widget w, uint8_t align) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+	if (align > XAW_RT_ALIGN_JUSTIFY) align = XAW_RT_ALIGN_LEFT;
+
+	rt_record_undo(rt);
+	rt_sync_para_aligns(rt);
+	rt->active_align = align;
+
+	size_t a = (rt->sel_end > rt->sel_start) ? rt->sel_start : rt->cursor_pos;
+	size_t b = (rt->sel_end > rt->sel_start) ? rt->sel_end : rt->cursor_pos;
+	size_t p_start = rt_para_index_at(rt, a);
+	size_t p_end = rt_para_index_at(rt, b > a ? b - 1 : b);
+	size_t p;
+
+	for (p = p_start; p <= p_end && p < rt->para_count; p++)
+		rt->para_aligns[p] = align;
+
+	rt->layout_dirty = True;
+	rt_ensure_cursor_visible(rw);
+	rt_request_redraw(w);
+	rt_notify_changed(rw);
+}
+
+uint8_t XawRichtextGetAlignment(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return XAW_RT_ALIGN_LEFT;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+	size_t pi = rt_para_index_at(rt, rt->cursor_pos);
+	if (pi < rt->para_count)
+		return rt->para_aligns[pi];
+	return rt->active_align;
+}
+
+/* ============================================================================
+ * Markdown & HTML Export
+ * ============================================================================ */
+typedef struct {
+	char *data;
+	size_t len;
+	size_t cap;
+} RtStrBuf;
+
+static void rt_sb_append(RtStrBuf *sb, const char *s, size_t n) {
+	if (!sb || !s || n == 0) return;
+	if (sb->len + n + 1 > sb->cap) {
+		size_t next = sb->cap ? sb->cap * 2 : 256;
+		while (next < sb->len + n + 1) next *= 2;
+		char *p = realloc(sb->data, next);
+		if (!p) return;
+		sb->data = p;
+		sb->cap = next;
+	}
+	memcpy(sb->data + sb->len, s, n);
+	sb->len += n;
+	sb->data[sb->len] = '\0';
+}
+
+static void rt_sb_puts(RtStrBuf *sb, const char *s) {
+	if (s) rt_sb_append(sb, s, strlen(s));
+}
+
+static void rt_sb_putc(RtStrBuf *sb, char c) {
+	rt_sb_append(sb, &c, 1);
+}
+
+static void rt_sb_html_escaped(RtStrBuf *sb, const char *s, size_t n) {
+	size_t i;
+	for (i = 0; i < n; i++) {
+		switch (s[i]) {
+			case '&':  rt_sb_puts(sb, "&amp;");  break;
+			case '<':  rt_sb_puts(sb, "&lt;");   break;
+			case '>':  rt_sb_puts(sb, "&gt;");   break;
+			case '"':  rt_sb_puts(sb, "&quot;"); break;
+			default:   rt_sb_putc(sb, s[i]);     break;
+		}
+	}
+}
+
+char *XawRichtextExportMarkdown(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return NULL;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+	size_t para_idx = 0;
+	int num_seq = 0;
+
+	RtStrBuf sb = {0};
+	rt_sb_puts(&sb, "");
+	if (!rt->text || rt->text_len == 0)
+		return sb.data ? sb.data : strdup("");
+
+	size_t pos = 0;
+	while (pos < rt->text_len) {
+		size_t line_end = pos;
+		while (line_end < rt->text_len && rt->text[line_end] != '\n')
+			line_end++;
+
+		/* Check if any character on this paragraph carries XAW_RT_HEADING */
+		Boolean is_heading = False;
+		size_t k;
+		for (k = pos; k < line_end; k++) {
+			if (rt_style_at(rt, k, NULL, NULL) & XAW_RT_HEADING) {
+				is_heading = True;
+				break;
+			}
+		}
+
+		if (is_heading && line_end > pos)
+			rt_sb_puts(&sb, "# ");
+
+		uint8_t lt = (para_idx < rt->para_count) ? rt->para_lists[para_idx] : XAW_RT_LIST_NONE;
+		if (lt == XAW_RT_LIST_BULLET) {
+			num_seq = 0;
+			rt_sb_puts(&sb, "- ");
+		} else if (lt == XAW_RT_LIST_NUMBERED) {
+			char nbuf[24];
+			num_seq++;
+			snprintf(nbuf, sizeof(nbuf), "%d. ", num_seq);
+			rt_sb_puts(&sb, nbuf);
+		} else {
+			num_seq = 0;
+		}
+
+		size_t p = pos;
+		while (p < line_end) {
+			uint8_t fl = rt_style_at(rt, p, NULL, NULL);
+			size_t run_end = p + 1;
+			while (run_end < line_end && rt_style_at(rt, run_end, NULL, NULL) == fl)
+				run_end++;
+
+			if (fl & XAW_RT_MONO)      rt_sb_putc(&sb, '`');
+			if (fl & XAW_RT_STRIKE)    rt_sb_puts(&sb, "~~");
+			if (fl & XAW_RT_BOLD)      rt_sb_puts(&sb, "**");
+			if (fl & XAW_RT_ITALIC)    rt_sb_putc(&sb, '*');
+			if (fl & XAW_RT_UNDERLINE) rt_sb_puts(&sb, "<u>");
+
+			rt_sb_append(&sb, rt->text + p, run_end - p);
+
+			if (fl & XAW_RT_UNDERLINE) rt_sb_puts(&sb, "</u>");
+			if (fl & XAW_RT_ITALIC)    rt_sb_putc(&sb, '*');
+			if (fl & XAW_RT_BOLD)      rt_sb_puts(&sb, "**");
+			if (fl & XAW_RT_STRIKE)    rt_sb_puts(&sb, "~~");
+			if (fl & XAW_RT_MONO)      rt_sb_putc(&sb, '`');
+
+			p = run_end;
+		}
+
+		if (line_end < rt->text_len && rt->text[line_end] == '\n') {
+			rt_sb_putc(&sb, '\n');
+			pos = line_end + 1;
+			para_idx++;
+		} else {
+			break;
+		}
+	}
+
+	return sb.data ? sb.data : strdup("");
+}
+
+char *XawRichtextExportHTML(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return NULL;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+
+	RtStrBuf sb = {0};
+	rt_sb_puts(&sb, "");
+	if (!rt->text || rt->text_len == 0)
+		return sb.data ? sb.data : strdup("");
+
+	rt_sync_para_aligns(rt);
+	size_t pos = 0;
+	size_t para_idx = 0;
+
+	while (pos <= rt->text_len) {
+		size_t line_end = pos;
+		while (line_end < rt->text_len && rt->text[line_end] != '\n')
+			line_end++;
+
+		Boolean is_heading = False;
+		uint8_t open_list = XAW_RT_LIST_NONE;
+		size_t k;
+		for (k = pos; k < line_end; k++) {
+			if (rt_style_at(rt, k, NULL, NULL) & XAW_RT_HEADING) {
+				is_heading = True;
+				break;
+			}
+		}
+
+		uint8_t align = (para_idx < rt->para_count) ? rt->para_aligns[para_idx] : XAW_RT_ALIGN_LEFT;
+		uint8_t lt = (para_idx < rt->para_count) ? rt->para_lists[para_idx] : XAW_RT_LIST_NONE;
+		const char *tag = (lt != XAW_RT_LIST_NONE) ? "li" : (is_heading ? "h1" : "p");
+		rt_sb_putc(&sb, '<');
+		rt_sb_puts(&sb, tag);
+		if (align == XAW_RT_ALIGN_CENTER)
+			rt_sb_puts(&sb, " style=\"text-align:center\"");
+		else if (align == XAW_RT_ALIGN_RIGHT)
+			rt_sb_puts(&sb, " style=\"text-align:right\"");
+		else if (align == XAW_RT_ALIGN_JUSTIFY)
+			rt_sb_puts(&sb, " style=\"text-align:justify\"");
+		rt_sb_putc(&sb, '>');
+
+		if (line_end == pos) {
+			rt_sb_puts(&sb, "<br>");
+		} else {
+			size_t p = pos;
+			while (p < line_end) {
+				uint32_t fg = rt->active_fg, bg = 0;
+				uint8_t fl = rt_style_at(rt, p, &fg, &bg);
+				size_t run_end = p + 1;
+				while (run_end < line_end) {
+					uint32_t nfg = rt->active_fg, nbg = 0;
+					uint8_t nfl = rt_style_at(rt, run_end, &nfg, &nbg);
+					if (nfl != fl || nfg != fg || nbg != bg) break;
+					run_end++;
+				}
+
+				Boolean has_color = (fg != 0 && fg != 0x0F172AFF);
+				if (has_color) {
+					char style_attr[64];
+					snprintf(style_attr, sizeof(style_attr), "<span style=\"color:#%06X\">",
+						(unsigned int)((fg >> 8) & 0xFFFFFFU));
+					rt_sb_puts(&sb, style_attr);
+				}
+				if (fl & XAW_RT_MONO)      rt_sb_puts(&sb, "<code>");
+				if (fl & XAW_RT_BOLD)      rt_sb_puts(&sb, "<strong>");
+				if (fl & XAW_RT_ITALIC)    rt_sb_puts(&sb, "<em>");
+				if (fl & XAW_RT_UNDERLINE) rt_sb_puts(&sb, "<u>");
+				if (fl & XAW_RT_STRIKE)    rt_sb_puts(&sb, "<s>");
+
+				rt_sb_html_escaped(&sb, rt->text + p, run_end - p);
+
+				if (fl & XAW_RT_STRIKE)    rt_sb_puts(&sb, "</s>");
+				if (fl & XAW_RT_UNDERLINE) rt_sb_puts(&sb, "</u>");
+				if (fl & XAW_RT_ITALIC)    rt_sb_puts(&sb, "</em>");
+				if (fl & XAW_RT_BOLD)      rt_sb_puts(&sb, "</strong>");
+				if (fl & XAW_RT_MONO)      rt_sb_puts(&sb, "</code>");
+				if (has_color)             rt_sb_puts(&sb, "</span>");
+
+				p = run_end;
+			}
+		}
+
+		rt_sb_puts(&sb, "</");
+		rt_sb_puts(&sb, tag);
+		rt_sb_puts(&sb, ">\n");
+
+		if (line_end < rt->text_len && rt->text[line_end] == '\n') {
+			pos = line_end + 1;
+			para_idx++;
+		} else {
+			break;
+		}
+	}
+
+	return sb.data ? sb.data : strdup("");
+}
+
+/* ============================================================================
+ * Markdown & HTML Import
+ * ============================================================================ */
+static void rt_import_append_span(RichtextWidget rw, const char *s, size_t len,
+	uint8_t flags, uint32_t fg_rgba) {
+	if (!s || len == 0) return;
+	char *tmp = malloc(len + 1);
+	if (!tmp) return;
+	memcpy(tmp, s, len);
+	tmp[len] = '\0';
+	XawRichtextAppendSpan((Widget)rw, tmp, flags, fg_rgba, 0);
+	free(tmp);
+}
+
+static void rt_import_set_para_align(RichtextPart *rt, size_t para_idx, uint8_t align) {
+	if (para_idx >= rt->para_cap) {
+		size_t new_cap = para_idx + 16;
+		uint8_t *p = realloc(rt->para_aligns, new_cap);
+		if (!p) return;
+		rt->para_aligns = p;
+		rt->para_cap = new_cap;
+	}
+	while (rt->para_count <= para_idx)
+		rt->para_aligns[rt->para_count++] = XAW_RT_ALIGN_LEFT;
+	rt->para_aligns[para_idx] = align;
+}
+
+void XawRichtextSetMarkdown(Widget w, const char *md) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+
+	rt_record_undo(rt);
+	XawRichtextClear(w);
+	rt->para_count = 0;
+	rt_sync_para_aligns(rt);
+	if (!md || !*md) return;
+
+	const char *p = md;
+	uint32_t default_fg = 0x0F172AFF;
+
+	while (*p) {
+		const char *line_end = p;
+		while (*line_end && *line_end != '\n' && *line_end != '\r')
+			line_end++;
+
+		uint8_t line_flags = XAW_RT_NORMAL;
+		const char *cur = p;
+		size_t para_idx = 0;
+
+		/* Heading prefix (# .. ######) */
+		if (cur < line_end && *cur == '#') {
+			const char *h = cur;
+			while (h < line_end && *h == '#') h++;
+			if (h < line_end && (*h == ' ' || *h == '\t')) {
+				line_flags |= XAW_RT_HEADING;
+				cur = h + 1;
+			}
+
+			if (cur + 1 < line_end && (*cur == '-' || *cur == '*') &&
+				(cur[1] == ' ' || cur[1] == '\t') && !(cur[0] == '*' && cur[1] == '*')) {
+				rt_sync_para_aligns(rt);
+				if (para_idx < rt->para_count)
+					rt->para_lists[para_idx] = XAW_RT_LIST_BULLET;
+				cur += 2;
+			} else {
+				const char *d = cur;
+				while (d < line_end && isdigit((unsigned char)*d)) d++;
+				if (d > cur && d + 1 < line_end && *d == '.' && (d[1] == ' ' || d[1] == '\t')) {
+					rt_sync_para_aligns(rt);
+					if (para_idx < rt->para_count)
+						rt->para_lists[para_idx] = XAW_RT_LIST_NUMBERED;
+					cur = d + 2;
+				}
+			}
+		}
+
+		/* Parse inline Markdown tokens (**bold**, *italic*, ~~strike~~, `code`, <u>underline</u>) */
+		uint8_t cur_flags = line_flags;
+		const char *seg_start = cur;
+
+		while (cur < line_end) {
+			if (cur + 1 < line_end && cur[0] == '*' && cur[1] == '*') {
+				rt_import_append_span(rw, seg_start, (size_t)(cur - seg_start), cur_flags, default_fg);
+				cur_flags ^= XAW_RT_BOLD;
+				cur += 2;
+				seg_start = cur;
+			} else if (cur + 1 < line_end && cur[0] == '~' && cur[1] == '~') {
+				rt_import_append_span(rw, seg_start, (size_t)(cur - seg_start), cur_flags, default_fg);
+				cur_flags ^= XAW_RT_STRIKE;
+				cur += 2;
+				seg_start = cur;
+			} else if (*cur == '*') {
+				rt_import_append_span(rw, seg_start, (size_t)(cur - seg_start), cur_flags, default_fg);
+				cur_flags ^= XAW_RT_ITALIC;
+				cur += 1;
+				seg_start = cur;
+			} else if (*cur == '`') {
+				rt_import_append_span(rw, seg_start, (size_t)(cur - seg_start), cur_flags, default_fg);
+				cur_flags ^= XAW_RT_MONO;
+				cur += 1;
+				seg_start = cur;
+			} else if (cur + 2 < line_end && strncasecmp(cur, "<u>", 3) == 0) {
+				rt_import_append_span(rw, seg_start, (size_t)(cur - seg_start), cur_flags, default_fg);
+				cur_flags |= XAW_RT_UNDERLINE;
+				cur += 3;
+				seg_start = cur;
+			} else if (cur + 3 < line_end && strncasecmp(cur, "</u>", 4) == 0) {
+				rt_import_append_span(rw, seg_start, (size_t)(cur - seg_start), cur_flags, default_fg);
+				cur_flags &= (uint8_t)~XAW_RT_UNDERLINE;
+				cur += 4;
+				seg_start = cur;
+			} else {
+				cur++;
+			}
+		}
+		rt_import_append_span(rw, seg_start, (size_t)(line_end - seg_start), cur_flags, default_fg);
+
+		p = line_end;
+		if (*p == '\r') p++;
+		if (*p == '\n') {
+			XawRichtextAppendSpan(w, "\n", XAW_RT_NORMAL, default_fg, 0);
+			p++;
+		}
+	}
+
+	rt_sync_para_aligns(rt);
+	rt->active_flags = XAW_RT_NORMAL;
+	rt->active_fg = default_fg;
+	rt->layout_dirty = True;
+	rt_ensure_cursor_visible(rw);
+	rt_request_redraw(w);
+	rt_notify_changed(rw);
+}
+
+static uint32_t rt_parse_html_color(const char *tag_start, const char *tag_end, uint32_t fallback) {
+	const char *p = tag_start;
+	while (p < tag_end) {
+		if (strncasecmp(p, "color:", 6) == 0) {
+			p += 6;
+			while (p < tag_end && isspace((unsigned char)*p)) p++;
+			if (p < tag_end && *p == '#') {
+				p++;
+				char hex[7] = {0};
+				int n = 0;
+				while (p + n < tag_end && n < 6 && isxdigit((unsigned char)p[n])) {
+					hex[n] = p[n];
+					n++;
+				}
+				if (n == 6) {
+					uint32_t rgb = (uint32_t)strtoul(hex, NULL, 16);
+					return (rgb << 8) | 0xFFU;
+				}
+			}
+		}
+		p++;
+	}
+	return fallback;
+}
+
+static uint8_t rt_parse_html_align(const char *tag_start, const char *tag_end) {
+	size_t len = (size_t)(tag_end - tag_start);
+	char *buf = malloc(len + 1);
+	if (!buf) return XAW_RT_ALIGN_LEFT;
+	size_t i;
+	for (i = 0; i < len; i++)
+		buf[i] = (char)tolower((unsigned char)tag_start[i]);
+	buf[len] = '\0';
+
+	uint8_t align = XAW_RT_ALIGN_LEFT;
+	if (strstr(buf, "text-align:center") || strstr(buf, "text-align: center"))
+		align = XAW_RT_ALIGN_CENTER;
+	else if (strstr(buf, "text-align:right") || strstr(buf, "text-align: right"))
+		align = XAW_RT_ALIGN_RIGHT;
+	else if (strstr(buf, "text-align:justify") || strstr(buf, "text-align: justify"))
+		align = XAW_RT_ALIGN_JUSTIFY;
+	free(buf);
+	return align;
+}
+
+void XawRichtextSetHTML(Widget w, const char *html) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+
+	rt_record_undo(rt);
+	XawRichtextClear(w);
+	rt->para_count = 0;
+	rt_sync_para_aligns(rt);
+	if (!html || !*html) return;
+
+	uint32_t default_fg = 0x0F172AFF;
+	uint32_t cur_fg = default_fg;
+	uint8_t cur_flags = XAW_RT_NORMAL;
+	size_t para_idx = 0;
+	Boolean in_block = False;
+	uint8_t html_list_mode = XAW_RT_LIST_NONE;
+
+	const char *p = html;
+	while (*p) {
+		if (*p == '<') {
+			const char *gt = strchr(p, '>');
+			if (!gt) {
+				rt_import_append_span(rw, p, strlen(p), cur_flags, cur_fg);
+				break;
+			}
+			const char *t = p + 1;
+			while (t < gt && isspace((unsigned char)*t)) t++;
+			Boolean closing = False;
+			if (t < gt && *t == '/') {
+				closing = True;
+				t++;
+				while (t < gt && isspace((unsigned char)*t)) t++;
+			}
+
+			char tag_name[24] = {0};
+			int tn = 0;
+			while (t + tn < gt && tn < 23 && isalnum((unsigned char)t[tn])) {
+				tag_name[tn] = (char)tolower((unsigned char)t[tn]);
+				tn++;
+			}
+
+			if (strcmp(tag_name, "p") == 0 || strcmp(tag_name, "div") == 0
+				|| strcmp(tag_name, "li") == 0 || (tag_name[0] == 'h' && tag_name[1] >= '1'
+					&& tag_name[1] <= '6' && tag_name[2] == '\0')) {
+				Boolean is_h = (tag_name[0] == 'h');
+				if (strcmp(tag_name, "li") == 0) {
+					rt_sync_para_aligns(rt);
+					if (para_idx < rt->para_count)
+						rt->para_lists[para_idx] = html_list_mode;
+				}
+
+				if (!closing) {
+					if (in_block) {
+						XawRichtextAppendSpan(w, "\n", XAW_RT_NORMAL, default_fg, 0);
+						para_idx++;
+					}
+					in_block = True;
+					rt_import_set_para_align(rt, para_idx, rt_parse_html_align(t, gt));
+					if (is_h) cur_flags |= XAW_RT_HEADING;
+				} else {
+					if (is_h) cur_flags &= (uint8_t)~XAW_RT_HEADING;
+					const char *after = gt + 1;
+					while (*after == '\r' || *after == '\n') after++;
+					if (*after != '\0') {
+						XawRichtextAppendSpan(w, "\n", XAW_RT_NORMAL, default_fg, 0);
+						para_idx++;
+					}
+					in_block = False;
+				}
+			} else if (strcmp(tag_name, "br") == 0) {
+				/* Skip redundant <br> inside an empty <p><br></p> block */
+				const char *after = gt + 1;
+				while (isspace((unsigned char)*after)) after++;
+				if (strncasecmp(after, "</p>", 4) != 0 && strncasecmp(after, "</h", 3) != 0) {
+					XawRichtextAppendSpan(w, "\n", XAW_RT_NORMAL, default_fg, 0);
+					para_idx++;
+				}
+			} else if (strcmp(tag_name, "ul") == 0 || strcmp(tag_name, "/ul") == 0) {
+				html_list_mode = closing ? XAW_RT_LIST_NONE : XAW_RT_LIST_BULLET;
+			} else if (strcmp(tag_name, "ol") == 0 || strcmp(tag_name, "/ol") == 0) {
+				html_list_mode = closing ? XAW_RT_LIST_NONE : XAW_RT_LIST_NUMBERED;
+			} else if (strcmp(tag_name, "strong") == 0 || strcmp(tag_name, "b") == 0) {
+				if (!closing) cur_flags |= XAW_RT_BOLD;
+				else          cur_flags &= (uint8_t)~XAW_RT_BOLD;
+			} else if (strcmp(tag_name, "em") == 0 || strcmp(tag_name, "i") == 0) {
+				if (!closing) cur_flags |= XAW_RT_ITALIC;
+				else          cur_flags &= (uint8_t)~XAW_RT_ITALIC;
+			} else if (strcmp(tag_name, "u") == 0) {
+				if (!closing) cur_flags |= XAW_RT_UNDERLINE;
+				else          cur_flags &= (uint8_t)~XAW_RT_UNDERLINE;
+			} else if (strcmp(tag_name, "s") == 0 || strcmp(tag_name, "strike") == 0 || strcmp(tag_name, "del") == 0) {
+				if (!closing) cur_flags |= XAW_RT_STRIKE;
+				else          cur_flags &= (uint8_t)~XAW_RT_STRIKE;
+			} else if (strcmp(tag_name, "code") == 0 || strcmp(tag_name, "pre") == 0) {
+				if (!closing) cur_flags |= XAW_RT_MONO;
+				else          cur_flags &= (uint8_t)~XAW_RT_MONO;
+			} else if (strcmp(tag_name, "span") == 0) {
+				if (!closing) cur_fg = rt_parse_html_color(t, gt, cur_fg);
+				else          cur_fg = default_fg;
+			}
+
+			p = gt + 1;
+			while (*p == '\r' || *p == '\n') p++;
+		} else if (*p == '&') {
+			char ch = 0;
+			size_t adv = 0;
+			if (strncmp(p, "&amp;", 5) == 0) { ch = '&';  adv = 5; } else if (strncmp(p, "&lt;", 4) == 0) { ch = '<';  adv = 4; } else if (strncmp(p, "&gt;", 4) == 0) { ch = '>';  adv = 4; } else if (strncmp(p, "&quot;", 6) == 0) { ch = '"';  adv = 6; } else if (strncmp(p, "&apos;", 6) == 0) { ch = '\''; adv = 6; } else if (strncmp(p, "&nbsp;", 6) == 0) { ch = ' ';  adv = 6; }
+
+			if (adv > 0) {
+				rt_import_append_span(rw, &ch, 1, cur_flags, cur_fg);
+				p += adv;
+			} else {
+				rt_import_append_span(rw, p, 1, cur_flags, cur_fg);
+				p++;
+			}
+		} else {
+			const char *text_end = p;
+			while (*text_end && *text_end != '<' && *text_end != '&' &&
+				*text_end != '\r' && *text_end != '\n') {
+				text_end++;
+			}
+			if (text_end > p) {
+				rt_import_append_span(rw, p, (size_t)(text_end - p), cur_flags, cur_fg);
+				p = text_end;
+			} else {
+				p++;
+			}
+		}
+	}
+
+	rt_sync_para_aligns(rt);
+	rt->active_flags = XAW_RT_NORMAL;
+	rt->active_fg = default_fg;
+	rt->active_align = rt->para_count > 0 ? rt->para_aligns[0] : XAW_RT_ALIGN_LEFT;
+	rt->layout_dirty = True;
+	rt_ensure_cursor_visible(rw);
+	rt_request_redraw(w);
+	rt_notify_changed(rw);
+}
+
+void XawRichtextToggleList(Widget w, uint8_t list_type) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+
+	rt_record_undo(rt);
+	rt_sync_para_aligns(rt);
+
+	size_t a = (rt->sel_end > rt->sel_start) ? rt->sel_start : rt->cursor_pos;
+	size_t b = (rt->sel_end > rt->sel_start) ? rt->sel_end : rt->cursor_pos;
+	size_t p_start = rt_para_index_at(rt, a);
+	size_t p_end = rt_para_index_at(rt, b > a ? b - 1 : b);
+
+	Boolean all_already = True;
+	size_t p;
+	for (p = p_start; p <= p_end && p < rt->para_count; p++) {
+		if (rt->para_lists[p] != list_type) {
+			all_already = False;
+			break;
+		}
+	}
+
+	uint8_t next_type = all_already ? XAW_RT_LIST_NONE : list_type;
+	for (p = p_start; p <= p_end && p < rt->para_count; p++)
+		rt->para_lists[p] = next_type;
+
+	rt->layout_dirty = True;
+	rt_ensure_cursor_visible(rw);
+	rt_request_redraw(w);
+	rt_notify_changed(rw);
+}
+
+uint8_t XawRichtextGetList(Widget w) {
+	if (!w || !XtIsSubclass(w, richtextWidgetClass)) return XAW_RT_LIST_NONE;
+	RichtextWidget rw = (RichtextWidget)w;
+	RichtextPart *rt = &rw->richtext;
+	size_t pi = rt_para_index_at(rt, rt->cursor_pos);
+	if (pi < rt->para_count)
+		return rt->para_lists[pi];
+	return XAW_RT_LIST_NONE;
 }

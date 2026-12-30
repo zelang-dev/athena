@@ -246,18 +246,23 @@ XRenderFont *XrLoadBDFFont(Display *dpy, const char *bdf_path) {
 				}
 
 				if (upload && alpha_buf) {
+					int adv_x = dwidth_x;
+					if (adv_x <= 0) {
+						adv_x = (encoding == 32) ? (font->ascent > 0 ? font->ascent / 2 : 4)
+							: (bbw > 0 ? bbw + 1 : 6);
+					}
 					Glyph gid = (Glyph)encoding;
 					XGlyphInfo gi;
 					gi.width = (unsigned short)upload_w;
 					gi.height = (unsigned short)upload_h;
 					gi.x = (short)(-bbxoff);
 					gi.y = (short)(bbh + bbyoff);
-					gi.xOff = (short)dwidth_x;
+					gi.xOff = (short)adv_x;
 					gi.yOff = (short)dwidth_y;
 
 					XRenderAddGlyphs(dpy, font->glyphset, &gid, &gi, 1,
 						(const char *)alpha_buf, (int)buf_size);
-					font->advances[encoding] = (dwidth_x > 0) ? (uint16_t)dwidth_x : 0;
+					font->advances[encoding] = (uint16_t)adv_x;
 					free(alpha_buf);
 				}
 			} else if (strcmp(line, "ENDCHAR") == 0) {
