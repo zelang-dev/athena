@@ -1,6 +1,5 @@
 #include "athenaP.h"
 #include "libsmallregex.h"
-
 typedef struct timedaction_s {
 	menuitem_t item;
 	menu_bar_t *bar;
@@ -70,7 +69,7 @@ static char *fallback_webview[] = {
 #define left_click Button1
 #define right_click Button3
 
-#include "xrBridge.c"
+#undef index
 
 static int find_file(const char *path, char *fn, const char *name) {
 	int found = 0;
@@ -93,6 +92,8 @@ static int find_file(const char *path, char *fn, const char *name) {
 	free(p);
 	return found;
 }
+
+#include "xrBridge.c"
 
 static inline void blend_pixel(unsigned char *dst, const unsigned char *src,
 	unsigned char bg_r, unsigned char bg_g, unsigned char bg_b) {
@@ -194,29 +195,29 @@ bool is_ValidPassword(ats_form field) {
 	return capitalResult && smallResult && numberResult;
 }
 
-static FORCEINLINE bool is_MinLength(ats_form text, ats_fill form) {
+static FORCEINLINE bool is_MinLength(ats_form text, ats_dialog_t form) {
 	return (0 == form.min) ? (bool)true : (int)str_length(text) >= form.min;
 }
 
-static FORCEINLINE bool is_MaxLength(ats_form text, ats_fill form) {
+static FORCEINLINE bool is_MaxLength(ats_form text, ats_dialog_t form) {
 	return (0 == form.max) ? (bool)true : (int)str_length(text) <= form.max;
 }
 
-static FORCEINLINE bool is_EmailValid(ats_form field, ats_fill form) {
+static FORCEINLINE bool is_EmailValid(ats_form field, ats_dialog_t form) {
 	field_str(value, field);
 	return form.kind == field_email ? is_ValidEmail(value) : (bool)true;
 }
 
-static FORCEINLINE bool is_UrlValid(ats_form field, ats_fill form) {
+static FORCEINLINE bool is_UrlValid(ats_form field, ats_dialog_t form) {
 	field_str(value, field);
 	return form.kind == field_url ? is_ValidUrl(value) : (bool)true;
 }
 
-static FORCEINLINE bool is_PasswordValid(ats_form text, ats_fill form) {
+static FORCEINLINE bool is_PasswordValid(ats_form text, ats_dialog_t form) {
 	return (form.kind == field_secret) ? is_ValidPassword(text) : (bool)true;
 }
 
-FORCEINLINE bool str_field_valid(ats_form field, ats_fill form) {
+FORCEINLINE bool str_field_valid(ats_form field, ats_dialog_t form) {
 	bool minimunLengthValidly = is_MinLength(field, form);
 	bool maximumLengthValidity = is_MaxLength(field, form);
 	bool emailValidity = is_EmailValid(field, form);
@@ -366,7 +367,7 @@ static void WMProtocols(Widget w, XEvent *ev, String *params, Cardinal *nparams)
 
 void verify_form(Widget self, XtPointer client, XtPointer data) {
 	ats_t *ui = (ats_t *)client;
-	ats_fill form, *fill = (ats_fill *)ui->app->app_array;
+	ats_dialog_t form, *fill = (ats_dialog_t *)ui->app->app_array;
 	int len, i, numFields = ui->app->code;
 	ats_form_cb verify = (ats_form_cb)ui->user_data;
 	char *value;
@@ -439,9 +440,11 @@ FORCEINLINE void cancel_form(Widget self, XtPointer client, XtPointer data) {
 
 static void tab_editable_field(Widget self, XtPointer client, XtPointer data) {
 	ats_t *ui = (ats_t *)client;
-	ats_fill *fill = (ats_fill *)ui->app->app_array;
+	ats_dialog_t *fill = (ats_dialog_t *)ui->app->app_array;
 	ats_form field;
 	int i, numFields = ui->app->code;
+	(void)data;
+
 	for (i = 0; i < numFields; i++) {
 		if (self == fill[i].index)
 			break;
@@ -449,7 +452,9 @@ static void tab_editable_field(Widget self, XtPointer client, XtPointer data) {
 
 	XtVaSetValues(self, XtNdisplayCaret, False, NULL);
 	field = ((i + 1) == numFields) ? fill[0].index : fill[i + 1].index;
-	XtSetKeyboardFocus((Widget)ui->app->app_data, field);
+	XtSetKeyboardFocus(ui->topLevel, field);
+	if (XtIsRealized(field))
+		XSetInputFocus(XtDisplay(field), XtWindow(field), RevertToParent, CurrentTime);
 	XtVaSetValues(field, XtNdisplayCaret, True, NULL);
 }
 
@@ -955,6 +960,7 @@ FORCEINLINE ats_wnd ats_buttonfull_set(const char *tag, ats_wnd on, ats_wnd alig
 		XtNlabel, label,
 		XtNborder, 1,
 		XtNborderColor, ATHENA_COLOR,
+		XtNdoubleBuffer, True,
 		XtNborderWidth, 1,
 		(alignVert ? XtNfromVert : XtNleft), (alignVert ? alignVert : (void *)(intptr_t)XtChainLeft),
 		(alignHoriz ? XtNfromHoriz : XtNright), (alignHoriz ? alignHoriz : (void *)(intptr_t)XtChainLeft),
@@ -973,6 +979,7 @@ FORCEINLINE ats_wnd ats_button_set(ats_t *ui, ats_wnd on, ats_wnd alignto, const
 		XtNwidth, 80,
 		XtNheight, 22,
 		XtNcornerRadius, 4,
+		XtNdoubleBuffer, True,
 		XtNborderColor, ATHENA_COLOR,
 		XtNleft, XawChainRight,
 		XtNright, XawChainRight,
@@ -1007,6 +1014,7 @@ ats_wnd ats_buttons_set(ats_t *ui, ats_wnd on, ats_wnd alignto, const char *labe
 		XtNheight, 20,
 		XtNcornerRadius, 4,
 		XtNborderWidth, 0,
+		XtNdoubleBuffer, True,
 		XtNfont, main_athena_info->font_button,
 		XtNborderColor, (ui->app->code > 2 ? 0x800000 : 0x8FAEC4),
 		XtNx, ((number - 1) * 80),
@@ -1145,6 +1153,12 @@ int ats_dialog_box(ats_t *ui, const char *title, Form *fill, int numFields, ats_
 		ui->app->wnd = ui->topLevel;
 		ui->app->ats = ui;
 		ui->wnd = ui->topLevel;
+		if (numFields > 0 && fill[0].index) {
+			XtSetKeyboardFocus(ui->topLevel, fill[0].index);
+			if (XtIsRealized(fill[0].index))
+				XSetInputFocus(XtDisplay(fill[0].index), XtWindow(fill[0].index), RevertToParent, CurrentTime);
+			XtVaSetValues(fill[0].index, XtNdisplayCaret, True, NULL);
+		}
 		return 1;
 	}
 
@@ -2468,8 +2482,30 @@ int ats_window_ex(ats_t *ui, const char *title, int width, int height, int alloc
 		if (!bypass)
 			XSync(ui->dpy, 0);
 	} else {
-		ui->img = XCreateImage(ui->dpy, DefaultVisual(ui->dpy, 0), 24, ZPixmap, 0,
-			(char *)ui->buf, ui->width, ui->height, 32, 0);
+		ui->buf_w = ui->width;
+		ui->buf_h = ui->height;
+		ui->img = XCreateImage(ui->dpy, DefaultVisual(ui->dpy, ui->screen), 24, ZPixmap, 0,
+			(char *)ui->buf, ui->buf_w, ui->buf_h, 32, 0);
+
+		int ev_base = 0, err_base = 0;
+		if (XRenderQueryExtension(ui->dpy, &ev_base, &err_base)) {
+			Visual *vis = DefaultVisual(ui->dpy, ui->screen);
+			XRenderPictFormat *fmt = XRenderFindVisualFormat(ui->dpy, vis);
+			if (fmt) {
+				int depth = DefaultDepth(ui->dpy, ui->screen);
+				ui->xr_pix = XCreatePixmap(ui->dpy, ui->win, (unsigned int)ui->buf_w, (unsigned int)ui->buf_h, (unsigned int)depth);
+				if (ui->xr_pix != None) {
+					XRenderPictureAttributes pa;
+					memset(&pa, 0, sizeof(pa));
+					ui->xr_src_pic = XRenderCreatePicture(ui->dpy, ui->xr_pix, fmt, 0, &pa);
+					ui->xr_win_pic = XRenderCreatePicture(ui->dpy, ui->win, fmt, 0, &pa);
+					if (ui->xr_src_pic != None && ui->xr_win_pic != None) {
+						XRenderSetPictureFilter(ui->dpy, ui->xr_src_pic, FilterBilinear, NULL, 0);
+						ui->xr_has_render = true;
+					}
+				}
+			}
+		}
 		XSync(ui->dpy, ui->win);
 	}
 
@@ -2841,6 +2877,21 @@ void ats_close(ats_t *ui) {
 		if (ui->gc)
 			XFreeGC(ui->dpy, ui->gc);
 
+		if (ui->xr_src_pic != None) {
+			XRenderFreePicture(ui->dpy, ui->xr_src_pic);
+			ui->xr_src_pic = None;
+		}
+
+		if (ui->xr_win_pic != None) {
+			XRenderFreePicture(ui->dpy, ui->xr_win_pic);
+			ui->xr_win_pic = None;
+		}
+
+		if (ui->xr_pix != None) {
+			XFreePixmap(ui->dpy, ui->xr_pix);
+			ui->xr_pix = None;
+		}
+
 		if (ui->buf) {
 			ui->img->data = NULL;
 			XDestroyImage(ui->img);
@@ -2893,11 +2944,40 @@ void ats_destroy(ats_t *ui) {
 }
 
 int ats_graphics_loop(ats_t *ui) {
-	XPutImage(ui->dpy, ui->win, ui->gc, ui->img, 0, 0, 0, 0, ui->width, ui->height);
-	XFlush(ui->dpy);
+	if (ui->img && ui->buf) {
+		if (ui->xr_has_render && ui->xr_pix != None && ui->xr_src_pic != None && ui->xr_win_pic != None) {
+			if (ui->xr_frame_ready) {
+				double sx = (ui->width > 0) ? ((double)ui->buf_w / (double)ui->width) : 1.0;
+				double sy = (ui->height > 0) ? ((double)ui->buf_h / (double)ui->height) : 1.0;
+				XTransform xform = {{
+					{XDoubleToFixed(sx), XDoubleToFixed(0.0), XDoubleToFixed(0.0)},
+					{XDoubleToFixed(0.0), XDoubleToFixed(sy), XDoubleToFixed(0.0)},
+					{XDoubleToFixed(0.0), XDoubleToFixed(0.0), XDoubleToFixed(1.0)}
+				}};
+				XRenderSetPictureTransform(ui->dpy, ui->xr_src_pic, &xform);
+				XRenderComposite(ui->dpy, PictOpSrc, ui->xr_src_pic, None, ui->xr_win_pic,
+					0, 0, 0, 0, 0, 0, (unsigned int)ui->width, (unsigned int)ui->height);
+				XFlush(ui->dpy);
+			}
+		} else {
+			XPutImage(ui->dpy, ui->win, ui->gc, ui->img, 0, 0, 0, 0,
+				(unsigned int)ui->buf_w, (unsigned int)ui->buf_h);
+			XFlush(ui->dpy);
+		}
+	}
+
 	while (XPending(ui->dpy)) {
 		XNextEvent(ui->dpy, &ui->xev);
 		switch (ui->xev.type) {
+			case ConfigureNotify: {
+					int nw = ui->xev.xconfigure.width;
+					int nh = ui->xev.xconfigure.height;
+					if (nw > 0 && nh > 0) {
+						ui->width = nw;
+						ui->height = nh;
+					}
+					break;
+				}
 			case ClientMessage:
 				if (ui->xev.xclient.data.l[0] == ui->wmDeleteMessage)
 					return -(ClientMessage);
@@ -2906,24 +2986,43 @@ int ats_graphics_loop(ats_t *ui) {
 			case ButtonRelease:
 				ui->mouse = (ui->xev.type == ButtonPress);
 				break;
-			case MotionNotify:
-				ui->x = ui->xev.xmotion.x, ui->y = ui->xev.xmotion.y;
-				break;
+			case MotionNotify: {
+					int mx = (ui->width > 0) ? (ui->xev.xmotion.x * ui->buf_w) / ui->width : ui->xev.xmotion.x;
+					int my = (ui->height > 0) ? (ui->xev.xmotion.y * ui->buf_h) / ui->height : ui->xev.xmotion.y;
+					if (mx < 0) mx = 0;
+					if (mx >= ui->buf_w) mx = ui->buf_w - 1;
+					if (my < 0) my = 0;
+					if (my >= ui->buf_h) my = ui->buf_h - 1;
+					ui->x = mx;
+					ui->y = my;
+					break;
+				}
 			case KeyPress:
 			case KeyRelease: {
-				unsigned int i;
-				int m = ui->xev.xkey.state;
-				int k = XkbKeycodeToKeysym(ui->dpy, ui->xev.xkey.keycode, 0, 0);
-				for (i = 0; i < 124; i += 2) {
-					if (_ATS_KEYCODES[i] == k) {
-						ui->keys[_ATS_KEYCODES[i + 1]] = (ui->xev.type == KeyPress);
-						break;
+					unsigned int i;
+					int m = ui->xev.xkey.state;
+					int k = XkbKeycodeToKeysym(ui->dpy, ui->xev.xkey.keycode, 0, 0);
+					for (i = 0; i < 124; i += 2) {
+						if (_ATS_KEYCODES[i] == k) {
+							ui->keys[_ATS_KEYCODES[i + 1]] = (ui->xev.type == KeyPress);
+							break;
+						}
 					}
+					ui->mod = (!!(m & ControlMask)) | (!!(m & ShiftMask) << 1)
+
+						| (!!(m & Mod1Mask) << 2) | (!!(m & Mod4Mask) << 3);
+					break;
 				}
-				ui->mod = (!!(m & ControlMask)) | (!!(m & ShiftMask) << 1)
-					| (!!(m & Mod1Mask) << 2) | (!!(m & Mod4Mask) << 3);
-			} break;
+			default:
+				break;
 		}
+	}
+
+	/* Upload CPU pixel buffer as the base layer for the upcoming frame */
+	if (ui->img && ui->buf && ui->xr_has_render && ui->xr_pix != None) {
+		XPutImage(ui->dpy, ui->xr_pix, ui->gc, ui->img, 0, 0, 0, 0,
+			(unsigned int)ui->buf_w, (unsigned int)ui->buf_h);
+		ui->xr_frame_ready = true;
 	}
 	return 0;
 }

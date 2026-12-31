@@ -649,6 +649,7 @@ static void PrevTabFocus(Widget aw, XEvent *event, String *params, Cardinal *num
 static void
 TfFocusIn(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 	TextFieldWidget w = (TextFieldWidget)aw;
+	(void)params; (void)num_params;
 
 	if (w->text.focusCallback)
 		textfieldCallbacks(w, w->text.focusCallback, TF_FOCUS, event, w->text.Text);
@@ -656,14 +657,14 @@ TfFocusIn(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 	if (XtIsRealized(aw) && w->core.width > 2 && w->core.height > 2 && w->text.focusGC) {
 		XDrawRectangle(XtDisplay(aw), XtWindow(aw), w->text.focusGC,
 			0, 0, (unsigned int)(w->core.width - 1), (unsigned int)(w->core.height - 1));
+		XFlush(XtDisplay(aw));
 	}
-
 }
 
-/* ARGSUSED */
 static void
 TfFocusOut(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 	TextFieldWidget w = (TextFieldWidget)aw;
+	(void)params; (void)num_params;
 
 	if (w->text.losingFocusCallback) {
 		TextFieldVerifyStruct cbs;
@@ -679,6 +680,7 @@ TfFocusOut(Widget aw, XEvent *event, String *params, Cardinal *num_params) {
 	if (XtIsRealized(aw) && w->core.width > 2 && w->core.height > 2 && w->text.eraseGC) {
 		XDrawRectangle(XtDisplay(aw), XtWindow(aw), w->text.eraseGC,
 			0, 0, (unsigned int)(w->core.width - 1), (unsigned int)(w->core.height - 1));
+		XFlush(XtDisplay(aw));
 	}
 }
 

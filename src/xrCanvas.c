@@ -115,7 +115,7 @@ static const uint8_t font8x12_ascii[95][12] = {
 };
 
 /* Upload built-in 8x12 ASCII glyphs into an XRenderFont (Pure XRender, Zero Xft) */
-static void InitBuiltinFont(Display *dpy, XRenderPictFormat *a8_fmt, XRenderFont *out_font) {
+void InitBuiltinFont(Display *dpy, XRenderPictFormat *a8_fmt, XRenderFont *out_font) {
 	memset(out_font, 0, sizeof(XRenderFont));
 	out_font->dpy = dpy;
 	out_font->glyphset = XRenderCreateGlyphSet(dpy, a8_fmt);
@@ -290,7 +290,7 @@ void XrSetFont(XRenderDrawContext *ctx, XRenderFont *font) {
 }
 
 /* Create a 1x1 repeating solid color Picture brush */
-static Picture CreateSolidBrush(Display *dpy, Drawable draw, XRenderColor *color) {
+Picture CreateSolidBrush(Display *dpy, Drawable draw, XRenderColor *color) {
 	Pixmap pm = XCreatePixmap(dpy, draw, 1, 1, 32);
 	XRenderPictFormat *fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
 	XRenderPictureAttributes pa;
@@ -990,9 +990,7 @@ static void ActionPress(Widget w, XEvent *event, String *params, Cardinal *num_p
 	(void)params; (void)num_params;
 	XRenderCanvasWidget cw = (XRenderCanvasWidget)w;
 	if (!XtIsSensitive(w)) return;
-	if (event && event->type == ButtonPress) {
-		XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, event->xbutton.time);
-	}
+
 	cw->canvas.pressed = True;
 	RequestRedraw(w);
 }
@@ -1006,13 +1004,19 @@ static void ActionRelease(Widget w, XEvent *event, String *params, Cardinal *num
 	if (event && event->type == ButtonRelease) {
 		int bx = event->xbutton.x;
 		int by = event->xbutton.y;
-		inside = (bx >= 0 && by >= 0 && bx < (int)cw->core.width && by < (int)cw->core.height);
+		inside = (bx >= -4 && by >= -4 && bx <= (int)cw->core.width + 4 && by <= (int)cw->core.height + 4);
 	}
 
-	Boolean was_pressed = cw->canvas.pressed;
 	cw->canvas.pressed = False;
-
-	if (was_pressed && inside) {
+	if (inside) {
+		if (event && event->type == ButtonRelease && XtIsRealized(w)) {
+			Widget shell = w;
+			while (shell && !XtIsShell(shell))
+				shell = XtParent(shell);
+			if (shell)
+				XtSetKeyboardFocus(shell, w);
+			XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, event->xbutton.time);
+		}
 		ActivateSelection(cw, event);
 	} else {
 		RequestRedraw(w);
@@ -1031,9 +1035,8 @@ static void ActionFocusIn(Widget w, XEvent *event, String *params, Cardinal *num
 static void ActionFocusOut(Widget w, XEvent *event, String *params, Cardinal *num_params) {
 	(void)event; (void)params; (void)num_params;
 	XRenderCanvasWidget cw = (XRenderCanvasWidget)w;
-	if (cw->canvas.focused || cw->canvas.pressed) {
+	if (cw->canvas.focused) {
 		cw->canvas.focused = False;
-		cw->canvas.pressed = False;
 		RequestRedraw(w);
 	}
 }

@@ -370,7 +370,7 @@ typedef struct Forms_s {
 	int min;
 	ats_form index;
 } Form;
-typedef Form ats_fill;
+typedef Form ats_dialog_t;
 
 // Playback State Tracking
 typedef enum { STATE_PLAYING, STATE_PAUSED, STATE_STOPPED } PlayState;
@@ -603,6 +603,12 @@ struct ats_info_s {
 	app_t app[1];
 	webview_t web[1];
 #if __linux__
+	int buf_w, buf_h;
+	Pixmap xr_pix;
+	Picture xr_src_pic;
+	Picture xr_win_pic;
+	bool xr_has_render;
+	bool xr_frame_ready;
 	bool webview_set, icon_set, dragdrop_set, buttons_vert;
 	int screen, toolheight, autohide_visible, numtools;
 	long long mouse_moved_time;
@@ -922,7 +928,7 @@ C_API int64_t ats_time(void);
 C_API void ats_debug(const char *format, ...);
 
 C_API size_t str_length(ats_form field);
-C_API bool str_field_valid(ats_form field, ats_fill form);
+C_API bool str_field_valid(ats_form field, ats_dialog_t form);
 C_API bool str_is_regex(const char *pattern, ats_str match);
 C_API bool is_ValidUrl(ats_str text);
 C_API bool is_ValidEmail(ats_str text);
@@ -941,7 +947,10 @@ unsigned char *memory_tiff(const unsigned char *buffer, size_t len, int *x, int 
 unsigned char *memory_avif(const unsigned char *buffer, size_t len, int *x, int *y);
 unsigned char *memory_webp(const unsigned char *buffer, size_t len, int *x, int *y);
 
-#define ats_pixel(w, x, y) ((w)->buf[((y) * (w)->width) + (x)])
+#define ats_pixel(w, x, y) ((w)->buf[(((y) >= 0 && (y) < ((w)->buf_h ? (w)->buf_h \
+: (w)->height) && (x) >= 0 && (x) < ((w)->buf_w ? (w)->buf_w \
+: (w)->width)) ? ((y) * ((w)->buf_w ? (w)->buf_w : (w)->width) + (x)) : 0)])
+
 
 C_API int ats_webview(ats_t *ui, const char *title, const char *url,
 	int width, int height, bool showtoolbar);
@@ -1009,6 +1018,85 @@ C_API void ats_xr_roundrect(ats_wnd canvas, double x, double y,
 C_API void ats_xr_text(ats_wnd canvas, int x, int y, const char *text, uint32_t rgba);
 C_API void ats_xr_gradient_fill(ats_wnd canvas, int x, int y,
 	int w, int h, const char *grad_spec);
+
+/* Opaque offscreen XRender ARGB32 sprite / Picture handle for 2D games & canvases */
+typedef struct _ats_xrsprite *ats_xrsprite;
+
+/* Sprite batch item & tilemap helpers for fast 2D level rendering */
+enum {
+	ATS_SPRITE_FLIP_NONE = 0,
+	ATS_SPRITE_FLIP_H = 1 << 0,
+	ATS_SPRITE_FLIP_V = 1 << 1
+};
+
+typedef struct {
+	int src_x, src_y, src_w, src_h;
+	int dst_x, dst_y, dst_w, dst_h;
+	double angle_deg;
+	uint8_t alpha;
+	uint8_t flags; /* ATS_SPRITE_FLIP_H | ATS_SPRITE_FLIP_V */
+} ats_xrsprite_item;
+
+/* Sprite creation & destruction (works with xrCanvas widgets or NULL -> default display) */
+
+C_API ats_xrsprite ats_xrsprite_from_rgba(ats_wnd on, const unsigned char *rgba, int width, int height);
+C_API ats_xrsprite ats_xrsprite_from_xpm(ats_wnd on, char **xpm_data);
+C_API ats_xrsprite ats_xrsprite_load(ats_wnd on, const char *filename);
+C_API ats_xrsprite ats_xrsprite_load_memory(ats_wnd on, const unsigned char *buffer, size_t len);
+C_API void ats_xrsprite_size(ats_xrsprite sprite, int *width, int *height);
+C_API void ats_xrsprite_set_filter(ats_xrsprite sprite, bool smooth);
+C_API void ats_xrsprite_free(ats_xrsprite sprite);
+
+/* Offscreen render-to-texture target creation & cached layer compositing */
+C_API ats_xrsprite ats_xrsprite_create_target(ats_wnd on, int width, int height, uint32_t clear_rgba);
+C_API void ats_xrsprite_clear(ats_xrsprite target, uint32_t clear_rgba);
+C_API void ats_xrsprite_rect_to(ats_xrsprite target, int x, int y, int w, int h, uint32_t rgba);
+C_API void ats_xrsprite_text_to(ats_xrsprite target, ats_xrfont font, int x, int y, const char *text, uint32_t rgba);
+C_API void ats_xrsprite_draw_to(ats_xrsprite target, ats_xrsprite sprite,
+	int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha);
+C_API void ats_xrsprite_draw_batch_to(ats_xrsprite target, ats_xrsprite atlas,
+	const ats_xrsprite_item *items, int count);
+C_API void ats_xrsprite_draw_tilemap_to(ats_xrsprite target, ats_xrsprite tileset,
+	int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h);
+
+/* Drawing onto an xrCanvas widget inside its expose callback */
+C_API void ats_xrsprite_draw(ats_wnd canvas, ats_xrsprite sprite, int dst_x, int dst_y);
+C_API void ats_xrsprite_draw_ex(ats_wnd canvas, ats_xrsprite sprite,
+	int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha);
+
+/* Drawing directly onto an ats_t GPU XRender framebuffer (ats_graphics_loop) */
+C_API void ats_win_sprite_draw(ats_t *ui, ats_xrsprite sprite, int dst_x, int dst_y);
+C_API void ats_win_sprite_draw_ex(ats_t *ui, ats_xrsprite sprite,
+	int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha);
+
+/* Batch-draw an array of sprites from one atlas/tileset in a single pass */
+C_API void ats_xrsprite_draw_batch(ats_wnd canvas, ats_xrsprite atlas,
+	const ats_xrsprite_item *items, int count);
+C_API void ats_win_sprite_draw_batch(ats_t *ui, ats_xrsprite atlas,
+	const ats_xrsprite_item *items, int count);
+
+/* Render a 2D tilemap grid (1-based tile IDs; <= 0 = empty/transparent) with camera culling */
+C_API void ats_xrsprite_draw_tilemap(ats_wnd canvas, ats_xrsprite tileset,
+	int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h);
+C_API void ats_win_sprite_draw_tilemap(ats_t *ui, ats_xrsprite tileset,
+	int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h);
+
+/* Direct GPU XRender text & HUD overlay rendering on ats_t (renders on top of sprites) */
+C_API void ats_win_xr_rect(ats_t *ui, int x, int y, int w, int h, uint32_t rgba);
+C_API void ats_win_xr_text(ats_t *ui, ats_xrfont font, int x, int y, const char *text, uint32_t rgba);
+C_API int  ats_win_xr_text_width(ats_xrfont font, const char *text);
 
 C_API ats_wnd ats_xr_window(const char *tag, ats_wnd on, int width, int height);
 C_API void ats_xr_config(ats_wnd xr, char *label, bool state, bool togglemode,

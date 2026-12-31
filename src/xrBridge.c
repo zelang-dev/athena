@@ -5078,3 +5078,817 @@ void xr_drag_source_clear(Widget w) {
 
 	xr_dnd_widget_destroy(w, b, NULL);
 }
+
+/* =========================================================================
+ * Offscreen XRender ARGB32 Sprite / Picture Helpers (2D Games & Canvases)
+ * ========================================================================= */
+
+struct _ats_xrsprite {
+	Display *dpy;
+	Pixmap pixmap;
+	Picture picture;
+	int width;
+	int height;
+	bool smooth;
+};
+
+static Display *xr_sprite_resolve_dpy(ats_wnd on) {
+	if (on)
+		return XtDisplayOfObject(on);
+	if (main_athena_info && main_athena_info->dpy)
+		return main_athena_info->dpy;
+	return NULL;
+}
+
+static Picture xr_create_alpha_mask(Display *dpy, Drawable draw, uint8_t alpha) {
+	if (alpha == 255)
+		return None;
+	Pixmap pm = XCreatePixmap(dpy, draw, 1, 1, 8);
+	if (pm == None)
+		return None;
+	XRenderPictFormat *a8 = XRenderFindStandardFormat(dpy, PictStandardA8);
+	if (!a8) {
+		XFreePixmap(dpy, pm);
+		return None;
+	}
+	XRenderPictureAttributes pa;
+	memset(&pa, 0, sizeof(pa));
+	pa.repeat = RepeatNormal;
+	Picture pic = XRenderCreatePicture(dpy, pm, a8, CPRepeat, &pa);
+	XRenderColor col = {0, 0, 0, (uint16_t)((uint32_t)alpha * 257U)};
+	XRenderFillRectangle(dpy, PictOpSrc, pic, &col, 0, 0, 1, 1);
+	XFreePixmap(dpy, pm);
+	return pic;
+}
+
+ats_xrsprite ats_xrsprite_from_rgba(ats_wnd on, const unsigned char *rgba, int width, int height) {
+	Display *dpy = xr_sprite_resolve_dpy(on);
+	if (!dpy || !rgba || width <= 0 || height <= 0)
+		return NULL;
+
+	XRenderPictFormat *argb_fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+	if (!argb_fmt)
+		return NULL;
+
+	Window root = DefaultRootWindow(dpy);
+	Pixmap pm = XCreatePixmap(dpy, root, (unsigned int)width, (unsigned int)height, 32);
+	if (pm == None)
+		return NULL;
+
+	size_t npixels = (size_t)width * (size_t)height;
+	uint32_t *premul = malloc(npixels * sizeof(uint32_t));
+	if (!premul) {
+		XFreePixmap(dpy, pm);
+		return NULL;
+	}
+
+	size_t i;
+	for (i = 0; i < npixels; i++) {
+		uint32_t r = rgba[i * 4 + 0];
+		uint32_t g = rgba[i * 4 + 1];
+		uint32_t b = rgba[i * 4 + 2];
+		uint32_t a = rgba[i * 4 + 3];
+		if (a == 0) {
+			premul[i] = 0;
+		} else if (a == 255) {
+			premul[i] = (0xFFU << 24) | (r << 16) | (g << 8) | b;
+		} else {
+			uint32_t pr = (r * a + 127U) / 255U;
+			uint32_t pg = (g * a + 127U) / 255U;
+			uint32_t pb = (b * a + 127U) / 255U;
+			premul[i] = (a << 24) | (pr << 16) | (pg << 8) | pb;
+		}
+	}
+
+	XVisualInfo vinfo;
+	Visual *argb_vis = DefaultVisual(dpy, DefaultScreen(dpy));
+	if (XMatchVisualInfo(dpy, DefaultScreen(dpy), 32, TrueColor, &vinfo))
+		argb_vis = vinfo.visual;
+
+	XImage *img = XCreateImage(dpy, argb_vis, 32, ZPixmap, 0,
+		(char *)premul, (unsigned int)width, (unsigned int)height, 32, 0);
+	if (!img) {
+		free(premul);
+		XFreePixmap(dpy, pm);
+		return NULL;
+	}
+
+	GC gc = XCreateGC(dpy, pm, 0, NULL);
+	XPutImage(dpy, pm, gc, img, 0, 0, 0, 0, (unsigned int)width, (unsigned int)height);
+	XFreeGC(dpy, gc);
+	XDestroyImage(img); /* also frees premul */
+
+	XRenderPictureAttributes pa;
+	memset(&pa, 0, sizeof(pa));
+	pa.repeat = RepeatNone;
+	Picture pic = XRenderCreatePicture(dpy, pm, argb_fmt, CPRepeat, &pa);
+	if (pic == None) {
+		XFreePixmap(dpy, pm);
+		return NULL;
+	}
+
+	ats_xrsprite sp = calloc(1, sizeof(struct _ats_xrsprite));
+	if (!sp) {
+		XRenderFreePicture(dpy, pic);
+		XFreePixmap(dpy, pm);
+		return NULL;
+	}
+
+	sp->dpy = dpy;
+	sp->pixmap = pm;
+	sp->picture = pic;
+	sp->width = width;
+	sp->height = height;
+	sp->smooth = false;
+	XRenderSetPictureFilter(dpy, pic, FilterNearest, NULL, 0);
+	return sp;
+}
+
+ats_xrsprite ats_xrsprite_from_xpm(ats_wnd on, char **xpm_data) {
+	Display *dpy = xr_sprite_resolve_dpy(on);
+	if (!dpy || !xpm_data)
+		return NULL;
+
+	Window root = DefaultRootWindow(dpy);
+	Pixmap pm = None, mask = None;
+	XpmAttributes attr;
+	memset(&attr, 0, sizeof(attr));
+	attr.valuemask = XpmCloseness | XpmReturnPixels;
+	attr.closeness = 40000;
+
+	if (XpmCreatePixmapFromData(dpy, root, xpm_data, &pm, &mask, &attr) != XpmSuccess || pm == None)
+		return NULL;
+
+	int w = (int)attr.width;
+	int h = (int)attr.height;
+	XpmFreeAttributes(&attr);
+
+	if (w <= 0 || h <= 0) {
+		XFreePixmap(dpy, pm);
+		if (mask != None) XFreePixmap(dpy, mask);
+		return NULL;
+	}
+
+	XImage *rgb_img = XGetImage(dpy, pm, 0, 0, (unsigned int)w, (unsigned int)h, AllPlanes, ZPixmap);
+	XImage *msk_img = (mask != None)
+		? XGetImage(dpy, mask, 0, 0, (unsigned int)w, (unsigned int)h, 1, ZPixmap)
+		: NULL;
+
+	unsigned char *rgba = malloc((size_t)w * (size_t)h * 4);
+	if (!rgb_img || !rgba) {
+		free(rgba);
+		if (rgb_img) XDestroyImage(rgb_img);
+		if (msk_img) XDestroyImage(msk_img);
+		XFreePixmap(dpy, pm);
+		if (mask != None) XFreePixmap(dpy, mask);
+		return NULL;
+	}
+
+	int x, y;
+	for (y = 0; y < h; y++) {
+		for (x = 0; x < w; x++) {
+			size_t idx = ((size_t)y * (size_t)w + (size_t)x) * 4;
+			unsigned long px = XGetPixel(rgb_img, x, y);
+			unsigned char a = (!msk_img || XGetPixel(msk_img, x, y) != 0) ? 255 : 0;
+			rgba[idx + 0] = (unsigned char)((px >> 16) & 0xFF);
+			rgba[idx + 1] = (unsigned char)((px >> 8) & 0xFF);
+			rgba[idx + 2] = (unsigned char)(px & 0xFF);
+			rgba[idx + 3] = a;
+		}
+	}
+
+	XDestroyImage(rgb_img);
+	if (msk_img) XDestroyImage(msk_img);
+	XFreePixmap(dpy, pm);
+	if (mask != None) XFreePixmap(dpy, mask);
+
+	ats_xrsprite sp = ats_xrsprite_from_rgba(on, rgba, w, h);
+	free(rgba);
+	return sp;
+}
+
+ats_xrsprite ats_xrsprite_load_memory(ats_wnd on, const unsigned char *buffer, size_t len) {
+	if (!buffer || len == 0)
+		return NULL;
+
+	int w = 0, h = 0;
+	bool is_webp = false;
+	unsigned char *rgba = memory_stbi(buffer, len, &w, &h);
+	if (!rgba) rgba = memory_nsvg(buffer, len, &w, &h);
+	if (!rgba) rgba = memory_avif(buffer, len, &w, &h);
+	if (!rgba) {
+		rgba = memory_webp(buffer, len, &w, &h);
+		if (rgba) is_webp = true;
+	}
+	if (!rgba) rgba = memory_tiff(buffer, len, &w, &h);
+
+	if (!rgba || w <= 0 || h <= 0) {
+		if (rgba) {
+			if (is_webp) WebPFree(rgba);
+			else free(rgba);
+		}
+		return NULL;
+	}
+
+	ats_xrsprite sp = ats_xrsprite_from_rgba(on, rgba, w, h);
+	if (is_webp) WebPFree(rgba);
+	else free(rgba);
+	return sp;
+}
+
+ats_xrsprite ats_xrsprite_load(ats_wnd on, const char *filename) {
+	if (!filename || !*filename)
+		return NULL;
+
+	/* Fast path for .xpm files on disk */
+	size_t flen = strlen(filename);
+	if (flen > 4 && strcasecmp(filename + flen - 4, ".xpm") == 0) {
+		Display *dpy = xr_sprite_resolve_dpy(on);
+		if (dpy) {
+			char **xpm_data = NULL;
+			if (XpmReadFileToData((char *)filename, &xpm_data) == XpmSuccess && xpm_data) {
+				ats_xrsprite sp = ats_xrsprite_from_xpm(on, xpm_data);
+				XpmFree(xpm_data);
+				return sp;
+			}
+		}
+	}
+
+	int file_len = 0;
+	unsigned char *raw = read_file(filename, &file_len);
+	if (!raw || file_len <= 0) {
+		free(raw);
+		return NULL;
+	}
+
+	ats_xrsprite sp = ats_xrsprite_load_memory(on, raw, (size_t)file_len);
+	free(raw);
+	return sp;
+}
+
+void ats_xrsprite_size(ats_xrsprite sprite, int *width, int *height) {
+	if (width)  *width = sprite ? sprite->width : 0;
+	if (height) *height = sprite ? sprite->height : 0;
+}
+
+void ats_xrsprite_set_filter(ats_xrsprite sprite, bool smooth) {
+	if (!sprite || !sprite->dpy || sprite->picture == None)
+		return;
+	sprite->smooth = smooth;
+	XRenderSetPictureFilter(sprite->dpy, sprite->picture,
+		smooth ? FilterBilinear : FilterNearest, NULL, 0);
+}
+
+void ats_xrsprite_free(ats_xrsprite sprite) {
+	if (!sprite)
+		return;
+	if (sprite->dpy) {
+		if (sprite->picture != None)
+			XRenderFreePicture(sprite->dpy, sprite->picture);
+		if (sprite->pixmap != None)
+			XFreePixmap(sprite->dpy, sprite->pixmap);
+	}
+
+	free(sprite);
+}
+
+/* =========================================================================
+ * Offscreen Render-to-Texture Target Helpers (Cached Maps & UI Panels)
+ * ========================================================================= */
+static void xr_sprite_composite(Display *dpy, Picture dst_pic, Drawable root_draw,
+	ats_xrsprite sp, int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha);
+static void xr_sprite_composite_batch(Display *dpy, Picture dst_pic, Drawable root_draw,
+	ats_xrsprite atlas, const ats_xrsprite_item *items, int count);
+static XRenderFont *xr_win_resolve_font(Display *dpy, ats_xrfont font);
+static void xr_sprite_composite(Display *dpy, Picture dst_pic, Drawable root_draw,
+	ats_xrsprite sp, int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha);
+static void xr_sprite_composite_tilemap(Display *dpy, Picture dst_pic,
+	ats_xrsprite tileset, int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h);
+
+void ats_xrsprite_clear(ats_xrsprite target, uint32_t clear_rgba) {
+	if (!target || !target->dpy || target->picture == None)
+		return;
+
+	uint8_t r, g, b, a;
+	unpack_rgba(clear_rgba, &r, &g, &b, &a);
+
+	uint32_t alpha16 = (uint32_t)a * 257U;
+	XRenderColor col;
+	col.alpha = (uint16_t)alpha16;
+	col.red = (uint16_t)(((uint32_t)r * 257U * alpha16) / 65535U);
+	col.green = (uint16_t)(((uint32_t)g * 257U * alpha16) / 65535U);
+	col.blue = (uint16_t)(((uint32_t)b * 257U * alpha16) / 65535U);
+
+	XRenderFillRectangle(target->dpy, PictOpSrc, target->picture, &col,
+		0, 0, (unsigned int)target->width, (unsigned int)target->height);
+}
+
+ats_xrsprite ats_xrsprite_create_target(ats_wnd on, int width, int height, uint32_t clear_rgba) {
+	Display *dpy = xr_sprite_resolve_dpy(on);
+	if (!dpy || !(width > 0) || !(height > 0))
+		return NULL;
+
+	XRenderPictFormat *argb_fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+	if (!argb_fmt)
+		return NULL;
+
+	Window root = DefaultRootWindow(dpy);
+	Pixmap pm = XCreatePixmap(dpy, root, (unsigned int)width, (unsigned int)height, 32);
+	if (pm == None)
+		return NULL;
+
+	XRenderPictureAttributes pa;
+	memset(&pa, 0, sizeof(pa));
+	pa.repeat = RepeatNone;
+	Picture pic = XRenderCreatePicture(dpy, pm, argb_fmt, CPRepeat, &pa);
+	if (pic == None) {
+		XFreePixmap(dpy, pm);
+		return NULL;
+	}
+
+	ats_xrsprite sp = calloc(1, sizeof(struct _ats_xrsprite));
+	if (!sp) {
+		XRenderFreePicture(dpy, pic);
+		XFreePixmap(dpy, pm);
+		return NULL;
+	}
+
+	sp->dpy = dpy;
+	sp->pixmap = pm;
+	sp->picture = pic;
+	sp->width = width;
+	sp->height = height;
+	sp->smooth = false;
+	XRenderSetPictureFilter(dpy, pic, FilterNearest, NULL, 0);
+
+	ats_xrsprite_clear(sp, clear_rgba);
+	return sp;
+}
+
+void ats_xrsprite_rect_to(ats_xrsprite target, int x, int y, int w, int h, uint32_t rgba) {
+	if (!target || !target->dpy || target->picture == None || !(w > 0) || !(h > 0))
+		return;
+
+	uint8_t r, g, b, a;
+	unpack_rgba(rgba, &r, &g, &b, &a);
+	if (a == 0)
+		return;
+
+	uint32_t alpha16 = (uint32_t)a * 257U;
+	XRenderColor col;
+	col.alpha = (uint16_t)alpha16;
+	col.red = (uint16_t)(((uint32_t)r * 257U * alpha16) / 65535U);
+	col.green = (uint16_t)(((uint32_t)g * 257U * alpha16) / 65535U);
+	col.blue = (uint16_t)(((uint32_t)b * 257U * alpha16) / 65535U);
+
+	XRenderFillRectangle(target->dpy, PictOpOver, target->picture, &col,
+		x, y, (unsigned int)w, (unsigned int)h);
+}
+
+void ats_xrsprite_text_to(ats_xrsprite target, ats_xrfont font, int x, int y, const char *text, uint32_t rgba) {
+	if (!target || !target->dpy || target->picture == None || !text || !*text)
+		return;
+
+	XRenderFont *xf = xr_win_resolve_font(target->dpy, font);
+	if (!xf || !xf->glyphset)
+		return;
+
+	XRenderPictFormat *a8 = XRenderFindStandardFormat(target->dpy, PictStandardA8);
+	if (!a8)
+		return;
+
+	uint8_t r, g, b, a;
+	unpack_rgba(rgba, &r, &g, &b, &a);
+	if (a == 0)
+		return;
+
+	uint32_t alpha16 = (uint32_t)a * 257U;
+	XRenderColor col;
+	col.alpha = (uint16_t)alpha16;
+	col.red = (uint16_t)(((uint32_t)r * 257U * alpha16) / 65535U);
+	col.green = (uint16_t)(((uint32_t)g * 257U * alpha16) / 65535U);
+	col.blue = (uint16_t)(((uint32_t)b * 257U * alpha16) / 65535U);
+
+	Picture brush = CreateSolidBrush(target->dpy, target->pixmap, &col);
+	if (brush == None)
+		return;
+
+	XRenderCompositeString8(target->dpy, PictOpOver, brush, target->picture,
+		a8, xf->glyphset, 0, 0, x, y, text, (int)strlen(text));
+
+	XRenderFreePicture(target->dpy, brush);
+}
+
+void ats_xrsprite_draw_to(ats_xrsprite target, ats_xrsprite sprite,
+	int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha) {
+	if (!target || !target->dpy || target->picture == None || !sprite)
+		return;
+	xr_sprite_composite(target->dpy, target->picture, target->pixmap,
+		sprite, src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h, angle_deg, alpha);
+}
+
+void ats_xrsprite_draw_batch_to(ats_xrsprite target, ats_xrsprite atlas,
+	const ats_xrsprite_item *items, int count) {
+	if (!target || !target->dpy || target->picture == None)
+		return;
+	xr_sprite_composite_batch(target->dpy, target->picture, target->pixmap,
+		atlas, items, count);
+}
+
+void ats_xrsprite_draw_tilemap_to(ats_xrsprite target, ats_xrsprite tileset,
+	int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h) {
+	if (!target || !target->dpy || target->picture == None)
+		return;
+	xr_sprite_composite_tilemap(target->dpy, target->picture,
+		tileset, tile_w, tile_h, dst_tile_w, dst_tile_h,
+		map, map_cols, map_rows, cam_x, cam_y, view_x, view_y, view_w, view_h);
+}
+
+static void xr_sprite_composite(Display *dpy, Picture dst_pic, Drawable root_draw,
+	ats_xrsprite sp, int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha) {
+	if (!dpy || dst_pic == None || !sp || sp->picture == None || alpha == 0)
+		return;
+
+	if (src_x < 0) src_x = 0;
+	if (src_y < 0) src_y = 0;
+	if (!(src_w > 0)) src_w = sp->width - src_x;
+	if (!(src_h > 0)) src_h = sp->height - src_y;
+	if (!(dst_w > 0)) dst_w = src_w;
+	if (!(dst_h > 0)) dst_h = src_h;
+	if (!(src_w > 0) || !(src_h > 0) || !(dst_w > 0) || !(dst_h > 0))
+		return;
+
+	Picture mask_pic = xr_create_alpha_mask(dpy, root_draw, alpha);
+
+	if (src_w == dst_w && src_h == dst_h && 0.001 > fabs(angle_deg)) {
+		static const XTransform identity = {{
+			{XDoubleToFixed(1.0), 0, 0},
+			{0, XDoubleToFixed(1.0), 0},
+			{0, 0, XDoubleToFixed(1.0)}
+		}};
+		XRenderSetPictureTransform(dpy, sp->picture, (XTransform *)&identity);
+		XRenderComposite(dpy, PictOpOver, sp->picture, mask_pic, dst_pic,
+			src_x, src_y, 0, 0, dst_x, dst_y,
+			(unsigned int)dst_w, (unsigned int)dst_h);
+	} else {
+		/* Inverse transform mapping destination-local (dx, dy) -> source sprite (sx, sy) */
+		double rad = -angle_deg * (M_PI / 180.0);
+		double c = cos(rad);
+		double s = sin(rad);
+		double inv_sx = (double)src_w / (double)dst_w;
+		double inv_sy = (double)src_h / (double)dst_h;
+		double dcx = dst_w * 0.5;
+		double dcy = dst_h * 0.5;
+		double scx = src_x + src_w * 0.5;
+		double scy = src_y + src_h * 0.5;
+
+		double m00 = c * inv_sx;
+		double m01 = -s * inv_sx;
+		double m10 = s * inv_sy;
+		double m11 = c * inv_sy;
+		double tx = scx - (m00 * dcx + m01 * dcy);
+		double ty = scy - (m10 * dcx + m11 * dcy);
+
+		XTransform xform = {{
+			{XDoubleToFixed(m00), XDoubleToFixed(m01), XDoubleToFixed(tx)},
+			{XDoubleToFixed(m10), XDoubleToFixed(m11), XDoubleToFixed(ty)},
+			{0, 0, XDoubleToFixed(1.0)}
+		}};
+		XRenderSetPictureTransform(dpy, sp->picture, &xform);
+		XRenderComposite(dpy, PictOpOver, sp->picture, mask_pic, dst_pic,
+			0, 0, 0, 0, dst_x, dst_y,
+			(unsigned int)dst_w, (unsigned int)dst_h);
+	}
+
+	if (mask_pic != None)
+		XRenderFreePicture(dpy, mask_pic);
+}
+
+void ats_xrsprite_draw_ex(ats_wnd canvas, ats_xrsprite sprite,
+	int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha) {
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(canvas);
+	if (!ctx || !ctx->dpy || ctx->target == None || !sprite)
+		return;
+	xr_sprite_composite(ctx->dpy, ctx->target, DefaultRootWindow(ctx->dpy),
+		sprite, src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h, angle_deg, alpha);
+}
+
+void ats_xrsprite_draw(ats_wnd canvas, ats_xrsprite sprite, int dst_x, int dst_y) {
+	ats_xrsprite_draw_ex(canvas, sprite, 0, 0, 0, 0, dst_x, dst_y, 0, 0, 0.0, 255);
+}
+
+void ats_win_sprite_draw_ex(ats_t *ui, ats_xrsprite sprite,
+	int src_x, int src_y, int src_w, int src_h,
+	int dst_x, int dst_y, int dst_w, int dst_h,
+	double angle_deg, uint8_t alpha) {
+	if (!ui || !ui->dpy || ui->xr_src_pic == None || !sprite)
+		return;
+	xr_sprite_composite(ui->dpy, ui->xr_src_pic, ui->win,
+		sprite, src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h, angle_deg, alpha);
+}
+
+void ats_win_sprite_draw(ats_t *ui, ats_xrsprite sprite, int dst_x, int dst_y) {
+	ats_win_sprite_draw_ex(ui, sprite, 0, 0, 0, 0, dst_x, dst_y, 0, 0, 0.0, 255);
+}
+
+static void xr_sprite_composite_batch(Display *dpy, Picture dst_pic, Drawable root_draw,
+	ats_xrsprite atlas, const ats_xrsprite_item *items, int count) {
+	if (!dpy || dst_pic == None || !atlas || atlas->picture == None || !items || !(count > 0))
+		return;
+
+	static const XTransform identity = {{
+		{XDoubleToFixed(1.0), 0, 0},
+		{0, XDoubleToFixed(1.0), 0},
+		{0, 0, XDoubleToFixed(1.0)}
+	}};
+	bool has_identity = false;
+	uint8_t cached_alpha = 255;
+	Picture cached_mask = None;
+	int i;
+
+	for (i = 0; i < count; i++) {
+		const ats_xrsprite_item *it = &items[i];
+		uint8_t alpha = (it->alpha == 0 && it->flags == 0 && it->src_w == 0 && it->dst_w == 0)
+			? 255 : it->alpha;
+		if (alpha == 0)
+			continue;
+
+		int sx = it->src_x > 0 ? it->src_x : 0;
+		int sy = it->src_y > 0 ? it->src_y : 0;
+		int sw = it->src_w > 0 ? it->src_w : (atlas->width - sx);
+		int sh = it->src_h > 0 ? it->src_h : (atlas->height - sy);
+		int dw = it->dst_w > 0 ? it->dst_w : sw;
+		int dh = it->dst_h > 0 ? it->dst_h : sh;
+		if (!(sw > 0) || !(sh > 0) || !(dw > 0) || !(dh > 0))
+			continue;
+
+		if (alpha != cached_alpha) {
+			if (cached_mask != None) {
+				XRenderFreePicture(dpy, cached_mask);
+				cached_mask = None;
+			}
+			cached_alpha = alpha;
+			if (alpha != 255)
+				cached_mask = xr_create_alpha_mask(dpy, root_draw, alpha);
+		}
+
+		bool flip_h = (it->flags & ATS_SPRITE_FLIP_H) != 0;
+		bool flip_v = (it->flags & ATS_SPRITE_FLIP_V) != 0;
+
+		if (sw == dw && sh == dh && !flip_h && !flip_v && 0.001 > fabs(it->angle_deg)) {
+			if (!has_identity) {
+				XRenderSetPictureTransform(dpy, atlas->picture, (XTransform *)&identity);
+				has_identity = true;
+			}
+			XRenderComposite(dpy, PictOpOver, atlas->picture, cached_mask, dst_pic,
+				sx, sy, 0, 0, it->dst_x, it->dst_y,
+				(unsigned int)dw, (unsigned int)dh);
+		} else {
+			has_identity = false;
+			double rad = -it->angle_deg * (M_PI / 180.0);
+			double c = cos(rad);
+			double s = sin(rad);
+			double inv_sx = ((double)sw / (double)dw) * (flip_h ? -1.0 : 1.0);
+			double inv_sy = ((double)sh / (double)dh) * (flip_v ? -1.0 : 1.0);
+			double dcx = dw * 0.5;
+			double dcy = dh * 0.5;
+			double scx = sx + sw * 0.5;
+			double scy = sy + sh * 0.5;
+
+			double m00 = c * inv_sx;
+			double m01 = -s * inv_sx;
+			double m10 = s * inv_sy;
+			double m11 = c * inv_sy;
+			double tx = scx - (m00 * dcx + m01 * dcy);
+			double ty = scy - (m10 * dcx + m11 * dcy);
+
+			XTransform xform = {{
+				{XDoubleToFixed(m00), XDoubleToFixed(m01), XDoubleToFixed(tx)},
+				{XDoubleToFixed(m10), XDoubleToFixed(m11), XDoubleToFixed(ty)},
+				{0, 0, XDoubleToFixed(1.0)}
+			}};
+			XRenderSetPictureTransform(dpy, atlas->picture, &xform);
+			XRenderComposite(dpy, PictOpOver, atlas->picture, cached_mask, dst_pic,
+				0, 0, 0, 0, it->dst_x, it->dst_y,
+				(unsigned int)dw, (unsigned int)dh);
+		}
+	}
+
+	if (cached_mask != None)
+		XRenderFreePicture(dpy, cached_mask);
+}
+
+static void xr_sprite_composite_tilemap(Display *dpy, Picture dst_pic,
+	ats_xrsprite tileset, int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h) {
+	if (!dpy || dst_pic == None || !tileset || tileset->picture == None || !map)
+		return;
+	if (!(tile_w > 0) || !(tile_h > 0) || !(map_cols > 0) || !(map_rows > 0))
+		return;
+
+	int dw = (dst_tile_w > 0) ? dst_tile_w : tile_w;
+	int dh = (dst_tile_h > 0) ? dst_tile_h : tile_h;
+	int sheet_cols = tileset->width / tile_w;
+	int sheet_rows = tileset->height / tile_h;
+	if (!(sheet_cols > 0) || !(sheet_rows > 0))
+		return;
+	int max_tiles = sheet_cols * sheet_rows;
+
+	/* Frustum culling: compute exact visible column & row bounds */
+	int col0 = cam_x / dw;
+	int row0 = cam_y / dh;
+	int col1 = (cam_x + view_w + dw - 1) / dw;
+	int row1 = (cam_y + view_h + dh - 1) / dh;
+	if (0 > col0) col0 = 0;
+	if (0 > row0) row0 = 0;
+	if (col1 > map_cols) col1 = map_cols;
+	if (row1 > map_rows) row1 = map_rows;
+	if (!(col1 > col0) || !(row1 > row0))
+		return;
+
+	bool scaled = (dw != tile_w || dh != tile_h);
+	if (!scaled) {
+		static const XTransform identity = {{
+			{XDoubleToFixed(1.0), 0, 0},
+			{0, XDoubleToFixed(1.0), 0},
+			{0, 0, XDoubleToFixed(1.0)}
+		}};
+		XRenderSetPictureTransform(dpy, tileset->picture, (XTransform *)&identity);
+	}
+
+	int r, c;
+	for (r = row0; r < row1; r++) {
+		int dy = view_y + (r * dh) - cam_y;
+		for (c = col0; c < col1; c++) {
+			int id = map[r * map_cols + c];
+			if (!(id > 0) || id > max_tiles)
+				continue;
+
+			int tidx = id - 1;
+			int sx = (tidx % sheet_cols) * tile_w;
+			int sy = (tidx / sheet_cols) * tile_h;
+			int dx = view_x + (c * dw) - cam_x;
+
+			if (!scaled) {
+				XRenderComposite(dpy, PictOpOver, tileset->picture, None, dst_pic,
+					sx, sy, 0, 0, dx, dy,
+					(unsigned int)dw, (unsigned int)dh);
+			} else {
+				double inv_sx = (double)tile_w / (double)dw;
+				double inv_sy = (double)tile_h / (double)dh;
+				XTransform xform = {{
+					{XDoubleToFixed(inv_sx), 0, XDoubleToFixed((double)sx)},
+					{0, XDoubleToFixed(inv_sy), XDoubleToFixed((double)sy)},
+					{0, 0, XDoubleToFixed(1.0)}
+				}};
+				XRenderSetPictureTransform(dpy, tileset->picture, &xform);
+				XRenderComposite(dpy, PictOpOver, tileset->picture, None, dst_pic,
+					0, 0, 0, 0, dx, dy,
+					(unsigned int)dw, (unsigned int)dh);
+			}
+		}
+	}
+}
+
+void ats_xrsprite_draw_batch(ats_wnd canvas, ats_xrsprite atlas,
+	const ats_xrsprite_item *items, int count) {
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(canvas);
+	if (!ctx || !ctx->dpy || ctx->target == None)
+		return;
+	xr_sprite_composite_batch(ctx->dpy, ctx->target, DefaultRootWindow(ctx->dpy),
+		atlas, items, count);
+}
+
+void ats_win_sprite_draw_batch(ats_t *ui, ats_xrsprite atlas,
+	const ats_xrsprite_item *items, int count) {
+	if (!ui || !ui->dpy || ui->xr_src_pic == None)
+		return;
+	xr_sprite_composite_batch(ui->dpy, ui->xr_src_pic, ui->win,
+		atlas, items, count);
+}
+
+void ats_xrsprite_draw_tilemap(ats_wnd canvas, ats_xrsprite tileset,
+	int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h) {
+	XRenderDrawContext *ctx = XRenderCanvasGetContext(canvas);
+	if (!ctx || !ctx->dpy || ctx->target == None)
+		return;
+	xr_sprite_composite_tilemap(ctx->dpy, ctx->target,
+		tileset, tile_w, tile_h, dst_tile_w, dst_tile_h,
+		map, map_cols, map_rows, cam_x, cam_y, view_x, view_y, view_w, view_h);
+}
+
+void ats_win_sprite_draw_tilemap(ats_t *ui, ats_xrsprite tileset,
+	int tile_w, int tile_h, int dst_tile_w, int dst_tile_h,
+	const int *map, int map_cols, int map_rows,
+	int cam_x, int cam_y, int view_x, int view_y, int view_w, int view_h) {
+	if (!ui || !ui->dpy || ui->xr_src_pic == None)
+		return;
+	xr_sprite_composite_tilemap(ui->dpy, ui->xr_src_pic,
+		tileset, tile_w, tile_h, dst_tile_w, dst_tile_h,
+		map, map_cols, map_rows, cam_x, cam_y, view_x, view_y, view_w, view_h);
+}
+
+/* =========================================================================
+ * Direct GPU XRender Text & HUD Overlay Helpers for ats_t Game Windows
+ * ========================================================================= */
+
+static XRenderFont *xr_win_builtin_font = NULL;
+
+static XRenderFont *xr_win_resolve_font(Display *dpy, ats_xrfont font) {
+	if (font && font->xf)
+		return font->xf;
+	if (xr_global_font)
+		return xr_global_font;
+	if (!xr_win_builtin_font && dpy) {
+		XRenderPictFormat *a8 = XRenderFindStandardFormat(dpy, PictStandardA8);
+		if (a8) {
+			xr_win_builtin_font = calloc(1, sizeof(XRenderFont));
+			if (xr_win_builtin_font)
+				InitBuiltinFont(dpy, a8, xr_win_builtin_font);
+		}
+	}
+	return xr_win_builtin_font;
+}
+
+void ats_win_xr_rect(ats_t *ui, int x, int y, int w, int h, uint32_t rgba) {
+	if (!ui || !ui->dpy || ui->xr_src_pic == None || !(w > 0) || !(h > 0))
+		return;
+
+	uint8_t r, g, b, a;
+	unpack_rgba(rgba, &r, &g, &b, &a);
+	if (a == 0)
+		return;
+
+	uint32_t alpha16 = (uint32_t)a * 257U;
+	XRenderColor col;
+	col.alpha = (uint16_t)alpha16;
+	col.red = (uint16_t)(((uint32_t)r * 257U * alpha16) / 65535U);
+	col.green = (uint16_t)(((uint32_t)g * 257U * alpha16) / 65535U);
+	col.blue = (uint16_t)(((uint32_t)b * 257U * alpha16) / 65535U);
+
+	XRenderFillRectangle(ui->dpy, PictOpOver, ui->xr_src_pic, &col,
+		x, y, (unsigned int)w, (unsigned int)h);
+}
+
+void ats_win_xr_text(ats_t *ui, ats_xrfont font, int x, int y, const char *text, uint32_t rgba) {
+	if (!ui || !ui->dpy || ui->xr_src_pic == None || !text || !*text)
+		return;
+
+	XRenderFont *xf = xr_win_resolve_font(ui->dpy, font);
+	if (!xf || !xf->glyphset)
+		return;
+
+	XRenderPictFormat *a8 = XRenderFindStandardFormat(ui->dpy, PictStandardA8);
+	if (!a8)
+		return;
+
+	uint8_t r, g, b, a;
+	unpack_rgba(rgba, &r, &g, &b, &a);
+	if (a == 0)
+		return;
+
+	uint32_t alpha16 = (uint32_t)a * 257U;
+	XRenderColor col;
+	col.alpha = (uint16_t)alpha16;
+	col.red = (uint16_t)(((uint32_t)r * 257U * alpha16) / 65535U);
+	col.green = (uint16_t)(((uint32_t)g * 257U * alpha16) / 65535U);
+	col.blue = (uint16_t)(((uint32_t)b * 257U * alpha16) / 65535U);
+
+	Picture brush = CreateSolidBrush(ui->dpy, ui->win, &col);
+	if (brush == None)
+		return;
+
+	XRenderCompositeString8(ui->dpy, PictOpOver, brush, ui->xr_src_pic,
+		a8, xf->glyphset, 0, 0, x, y, text, (int)strlen(text));
+
+	XRenderFreePicture(ui->dpy, brush);
+}
+
+int ats_win_xr_text_width(ats_xrfont font, const char *text) {
+	if (!text || !*text)
+		return 0;
+	XRenderFont *xf = font ? font->xf : (xr_global_font ? xr_global_font : xr_win_builtin_font);
+	if (!xf)
+		return (int)strlen(text) * 8;
+	int i, len = (int)strlen(text), total = 0;
+	for (i = 0; len > i; i++)
+		total += xf->advances[(unsigned char)text[i]];
+	return total;
+}

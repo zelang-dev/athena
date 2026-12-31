@@ -38,7 +38,7 @@ target_link_libraries(your_project PUBLIC ATHENA::WIDGETS)
 
 void form_prompt(__ATS_MENU__) {
  ats_t ui = {0};
- ats_fill form[] = {
+ ats_dialog_t form[] = {
    {IDC_FIELD1, field_text, "Name", "Free alternative to the Motif XmTextField", 290, 40, 1},
    {IDC_FIELD2, field_secret, "Password", "Fixed Length", 130, 0, 8},
    {IDC_FIELD3, field_text, NULL, "No Echo", 90, 6, 4},

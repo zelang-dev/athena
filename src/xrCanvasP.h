@@ -65,4 +65,6 @@ typedef struct _XRenderCanvasRec {
 	XRenderCanvasPart canvas;
 } XRenderCanvasRec;
 
+extern Picture CreateSolidBrush(Display *dpy, Drawable draw, XRenderColor *color);
+extern void InitBuiltinFont(Display *dpy, XRenderPictFormat *a8_fmt, XRenderFont *out_font);
 #endif /* _XRenderCanvasP_h */
