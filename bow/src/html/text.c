@@ -58,9 +58,57 @@ static bool BoxIsSelected(HTMLInfo li, HTMLBox box) {
 	return true;
 }
 
-/*
- * RenderText
- */
+extern Picture CreateSolidBrush(Display *dpy, Drawable draw, XRenderColor *color);
+
+static Picture HTMLGetTargetPicture(HTMLInfo li) {
+	if (!li || !li->dpy || li->win == None)
+		return None;
+
+	if (li->xr_pic != None && li->xr_pic_win == li->win)
+		return li->xr_pic;
+
+	if (li->xr_pic != None) {
+		XRenderFreePicture(li->dpy, li->xr_pic);
+		li->xr_pic = None;
+		li->xr_pic_win = None;
+	}
+
+	XWindowAttributes xwa;
+	if (!XGetWindowAttributes(li->dpy, li->win, &xwa))
+		return None;
+
+	XRenderPictFormat *fmt = XRenderFindVisualFormat(li->dpy, xwa.visual);
+	if (!fmt)
+		return None;
+
+	XRenderPictureAttributes pa;
+	memset(&pa, 0, sizeof(pa));
+	li->xr_pic = XRenderCreatePicture(li->dpy, li->win, fmt, 0, &pa);
+	li->xr_pic_win = li->win;
+	return li->xr_pic;
+}
+
+static void HTMLXRDrawString(HTMLInfo li, XRenderFont *xf, Pixel px, int x, int y, const char *s, size_t len) {
+	Picture dst = HTMLGetTargetPicture(li);
+	XRenderPictFormat *a8 = XRenderFindStandardFormat(li->dpy, PictStandardA8);
+	if (dst == None || !a8 || !xf || !xf->glyphset || !s || len == 0)
+		return;
+
+	XColor xc;
+	xc.pixel = px & 0x00FFFFFFUL;
+	XQueryColor(li->dpy, DefaultColormap(li->dpy, DefaultScreen(li->dpy)), &xc);
+
+	XRenderColor col = {xc.red, xc.green, xc.blue, 0xFFFF};
+	Picture brush = CreateSolidBrush(li->dpy, li->win, &col);
+	if (brush == None)
+		return;
+
+	XRenderCompositeString8(li->dpy, PictOpOver, brush, dst,
+		a8, xf->glyphset, 0, 0, x, y, s, (int)len);
+
+	XRenderFreePicture(li->dpy, brush);
+}
+
 static void RenderText(HTMLInfo li, HTMLBox box, Region r) {
 	TextState *ts = (TextState *)box->closure;
 	int x, y;
@@ -70,15 +118,61 @@ static void RenderText(HTMLInfo li, HTMLBox box, Region r) {
 	if (ts == NULL || ts->s == NULL || ts->len == 0)
 		return;
 
+	XRenderFont *xrf = HTMLGetXRFont(li, box->env);
+	if (xrf != NULL && HTMLGetTargetPicture(li) != None) {
+		int ascent = xrf->ascent > 0 ? xrf->ascent : 9;
+		int descent = xrf->descent > 0 ? xrf->descent : 3;
+		y = box->y + ascent;
+		x = box->x;
+		selected = BoxIsSelected(li, box) || HTMLTestB(box, BOX_SELECT);
+
+		if (selected) {
+			Pixel hl_bg = HTMLTestB(box, BOX_SELECT) ? li->anchor_select_color : li->fg;
+			XSetForeground(li->dpy, li->gc, hl_bg);
+			XFillRectangle(li->dpy, li->win, li->gc, x, box->y,
+				box->width, (unsigned int)(ascent + descent));
+			HTMLXRDrawString(li, xrf, li->bg, x, y, ts->s, ts->len);
+			XSetForeground(li->dpy, li->gc, li->fg);
+			return;
+		}
+
+		if (box->env->anchor != NULL) {
+			Pixel link_px = HTMLTestB(box, BOX_SELECT) ? li->anchor_select_color : li->anchor_color;
+			HTMLXRDrawString(li, xrf, link_px, x, y, ts->s, ts->len);
+			XSetForeground(li->dpy, li->gc, link_px);
+			XDrawLine(li->dpy, li->win, li->gc, x, y + descent - 1,
+				x + (int)box->width, y + descent - 1);
+			XSetForeground(li->dpy, li->gc, li->fg);
+		} else {
+			Pixel text_px = box->env->has_fg ? box->env->fg : li->fg;
+			HTMLXRDrawString(li, xrf, text_px, x, y, ts->s, ts->len);
+			if (box->env->underline || box->env->strike) {
+				XSetForeground(li->dpy, li->gc, text_px);
+				if (box->env->underline) {
+					XDrawLine(li->dpy, li->win, li->gc, x, y + 1,
+						x + (int)box->width, y + 1);
+				}
+				if (box->env->strike) {
+					int sy = y - (ascent / 3);
+					XDrawLine(li->dpy, li->win, li->gc, x, sy,
+						x + (int)box->width, sy);
+				}
+				XSetForeground(li->dpy, li->gc, li->fg);
+			}
+		}
+		return;
+	}
+
+	/* Fallback to core XFontStruct when XRender is unavailable */
 	XFontStruct *font = HTMLGetFont(li, box->env);
 	XSetFont(li->dpy, li->gc, font->fid);
 
 	y = box->y + font->ascent;
 	x = box->x;
-	selected = BoxIsSelected(li, box);
+	selected = BoxIsSelected(li, box) || HTMLTestB(box, BOX_SELECT);
 
 	if (selected) {
-		XSetForeground(li->dpy, li->gc, li->fg);
+		XSetForeground(li->dpy, li->gc, HTMLTestB(box, BOX_SELECT) ? li->anchor_select_color : li->fg);
 		XFillRectangle(li->dpy, li->win, li->gc, x, box->y,
 			box->width, (unsigned int)(font->ascent + font->descent));
 		XSetForeground(li->dpy, li->gc, li->bg);
@@ -167,14 +261,12 @@ static char *utf8_to_latin1(MemPool mp, const char *s, size_t slen, size_t *out_
 	return out;
 }
 
-/*
- * HTMLCreateTextBox
- */
 HTMLBox HTMLCreateTextBox(HTMLInfo li, HTMLEnv env, char *s, size_t slen) {
 	HTMLBox box;
 	TextState *ts;
 	HTMLBoxFlags bflags;
-	XFontStruct *font = HTMLGetFont(li, env);
+	XRenderFont *xrf = HTMLGetXRFont(li, env);
+	XFontStruct *font = (xrf == NULL) ? HTMLGetFont(li, env) : NULL;
 
 	if (s == NULL) {
 		s = " ";
@@ -193,9 +285,17 @@ HTMLBox HTMLCreateTextBox(HTMLInfo li, HTMLEnv env, char *s, size_t slen) {
 	HTMLSetB(box, bflags);
 	box->closure = ts;
 	box->render = RenderText;
-	box->width = XTextWidth(font, s, slen);
-	box->height = font->ascent + font->descent + li->textLineSpace;
-	box->baseline = font->ascent + li->textLineSpace;
+	if (xrf != NULL) {
+		int ascent = xrf->ascent > 0 ? xrf->ascent : 9;
+		int descent = xrf->descent > 0 ? xrf->descent : 3;
+		box->width = (unsigned int)HTMLXRTextWidth(xrf, s, slen);
+		box->height = (unsigned int)(ascent + descent + li->textLineSpace);
+		box->baseline = ascent + li->textLineSpace;
+	} else {
+		box->width = XTextWidth(font, s, slen);
+		box->height = font->ascent + font->descent + li->textLineSpace;
+		box->baseline = font->ascent + li->textLineSpace;
+	}
 	li->box = box;
 	if (li->textboxes != NULL)
 		GListAddTail(li->textboxes, box);
@@ -541,4 +641,12 @@ char *HTMLGetTextRange(void *closure, int x1, int y1, int x2, int y2, bool selec
 	}
 
 	return sb.buf;
+}
+
+const char *HTMLGetBoxText(HTMLBox box) {
+	TextState *ts;
+	if (box == NULL || box->render != RenderText)
+		return NULL;
+	ts = (TextState *)box->closure;
+	return (ts != NULL) ? ts->s : NULL;
 }

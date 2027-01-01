@@ -36,10 +36,13 @@ static void WWWPageUpAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWPageDownAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWPageLeftAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWPageRightAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWScrollHomeAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWScrollEndAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWScrollUpAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWScrollDownAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWScrollLeftAction(Widget, XEvent *, String *, Cardinal *);
 static void WWWScrollRightAction(Widget, XEvent *, String *, Cardinal *);
+static void WWWWheelAction(Widget, XEvent *, String *, Cardinal *);
 
 static char defaultTranslations[] =
 "<Btn1Down>:     press() \n\
@@ -55,6 +58,7 @@ static char defaultTranslations[] =
  Ctrl<Key>V:     paste() \n\
  Ctrl<Key>a:     select_all() \n\
  Ctrl<Key>A:     select_all() \n\
+ :<BtnDown>: 	wheel()\n\
  :<Key>BackSpace: page_up()\n\
  :<Key>Page_Up: page_up()\n\
  :<Key>KP_Page_Up: page_up()\n\
@@ -73,12 +77,14 @@ static char defaultTranslations[] =
  :<Key>KP_Up: scroll_up()\n\
  :<Key>Down: scroll_down()\n\
  :<Key>KP_Down: scroll_down()\n\
- :<Btn4Down>: page_up()\n\
- :<Btn5Down>: page_down()\n\
  :<Key>Left: scroll_left()\n\
  :<Key>KP_Left: scroll_left()\n\
  :<Key>Right: scroll_right()\n\
  :<Key>KP_Right: scroll_right()\n\
+ :<Key>Home: scroll_home()\n\
+ :<Key>KP_Home: scroll_home()\n\
+ :<Key>End: scroll_end()\n\
+ :<Key>KP_End: scroll_end()\n\
 ";
 
 static XtActionsRec actionsList[] =
@@ -93,6 +99,7 @@ static XtActionsRec actionsList[] =
   {"paste",         WWWPasteAction},
   {"paste_primary", WWWPastePrimaryAction},
   {"select_all",    WWWSelectAllAction},
+  {"wheel", 		WWWWheelAction},
   {"page_up",       WWWPageUpAction},
   {"page_down",     WWWPageDownAction},
   {"page_left",     WWWPageLeftAction},
@@ -101,6 +108,8 @@ static XtActionsRec actionsList[] =
   {"scroll_down",   WWWScrollDownAction},
   {"scroll_left",   WWWScrollLeftAction},
   {"scroll_right",  WWWScrollRightAction},
+  {"scroll_home",   WWWScrollHomeAction},
+  {"scroll_end",    WWWScrollEndAction},
 };
 
 #define offset(field) XtOffsetOf(WWWRec, www.field)
@@ -185,6 +194,12 @@ WWWClassRec wwwClassRec =
 };
 
 WidgetClass wwwWidgetClass = (WidgetClass)&wwwClassRec;
+
+static Widget WWWGetShell(Widget w) {
+	while (w && !XtIsShell(w))
+		w = XtParent(w);
+	return w;
+}
 
 /*
  * WWWGetValuesHook
@@ -289,24 +304,9 @@ void WWWMoveChild(Widget w, int x, int y) {
 	register Widget child = rw->www.child;
 	register Widget clip = rw->www.clip;
 
-	/*
-	 * When embedded inside an outer Viewport (clip -> Viewport), move the WWW
-	 * widget inside the Viewport's clip window so the outer Xaw95 Viewport
-	 * updates its right/bottom scrollbars instead of internal scrolling.
-	 */
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
-		int max_x = (int)rw->core.width - (int)parent->core.width;
-		int max_y = (int)rw->core.height - (int)parent->core.height;
-
-		if (max_x < 0) max_x = 0;
-		if (max_y < 0) max_y = 0;
-
-		if (x < -max_x) x = -max_x;
-		if (y < -max_y) y = -max_y;
-		if (x > 0) x = 0;
-		if (y > 0) y = 0;
-
-		XtMoveWidget(w, (Position)x, (Position)y);
+	Widget vp = XtParent(w);
+	if (!rw->www.use_scroll && vp != NULL && XtIsSubclass(vp, viewportWidgetClass)) {
+		XawViewportSetCoordinates(vp, (Position)(-x), (Position)(-y));
 		return;
 	}
 
@@ -355,6 +355,17 @@ static void ThumbProc(Widget widget, XtPointer closure, XtPointer call_data) {
 	else y = child->core.y;
 
 	WWWMoveChild((Widget)rw, (int)x, (int)y);
+}
+
+static void WWWFocusOnMapEH(Widget w, XtPointer client, XEvent *ev, Boolean *cont) {
+	(void)client; (void)cont;
+	if (ev->type == MapNotify || ev->type == EnterNotify) {
+		Widget shell = WWWGetShell(w);
+		if (shell)
+			XtSetKeyboardFocus(shell, w);
+		if (XtIsRealized(w))
+			XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
+	}
 }
 
 /*
@@ -442,7 +453,10 @@ static void WWWInitialize(Widget r, Widget n, ArgList args, Cardinal *count) {
 		actions_added = True;
 	}
 
-	XtAugmentTranslations(new->www.child, XtParseTranslationTable(defaultTranslations));
+	XawFocusInstall(new->www.child, False);
+	XtAddEventHandler(new->www.child, StructureNotifyMask | EnterWindowMask, False,
+		WWWFocusOnMapEH, NULL);
+	XtOverrideTranslations(new->www.child, XtParseTranslationTable(defaultTranslations));
 }
 
 /*
@@ -473,6 +487,39 @@ int WWWGetDrawSize(Widget w, unsigned int *width, unsigned int *height) {
 	return(0);
 }
 
+static Dimension WWWVisibleWidth(Widget vp) {
+	Widget clip = vp ? XtNameToWidget(vp, "clip") : NULL;
+	return (clip && clip->core.width > 0) ? clip->core.width : (vp ? vp->core.width : 100);
+}
+
+static Dimension WWWVisibleHeight(Widget vp) {
+	Widget clip = vp ? XtNameToWidget(vp, "clip") : NULL;
+	return (clip && clip->core.height > 0) ? clip->core.height : (vp ? vp->core.height : 100);
+}
+
+static void WWWWheelAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	Widget vp = XtParent((Widget)rw);
+	int delta = 0;
+	(void)params;
+	(void)num_params;
+
+	if (!xe || xe->type != ButtonPress)
+		return;
+	if (xe->xbutton.button == Button4)
+		delta = 48;
+	else if (xe->xbutton.button == Button5)
+		delta = -48;
+	else
+		return;
+
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y + delta);
+		return;
+	}
+	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y + delta);
+}
+
 /*
  * WWWSetDrawSize
  * Expands clip, child, and the WWW widget itself to the full document size at (0,0)
@@ -480,7 +527,7 @@ int WWWGetDrawSize(Widget w, unsigned int *width, unsigned int *height) {
  */
 int WWWSetDrawSize(Widget w, unsigned int width, unsigned int height) {
 	WWWWidget rw = (WWWWidget)w;
-	Widget parent = XtParent(w);
+	Widget vp = XtParent(w);
 	Dimension dw = FixDim(width);
 	Dimension dh = FixDim(height);
 	Dimension reply_w, reply_h;
@@ -489,13 +536,11 @@ int WWWSetDrawSize(Widget w, unsigned int width, unsigned int height) {
 	if (dw < 5) dw = 5;
 	if (dh < 5) dh = 5;
 
-	/*
-	 * Ensure minimum dimensions match visible Viewport clip so no blank
-	 * gutter appears when content is shorter/narrower than the viewport.
-	 */
-	if (parent != NULL && XtParent(parent) != NULL) {
-		if (dw < parent->core.width) dw = parent->core.width;
-		if (dh < parent->core.height) dh = parent->core.height;
+	if (vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		Dimension vis_w = WWWVisibleWidth(vp);
+		Dimension vis_h = WWWVisibleHeight(vp);
+		if (dw < vis_w) dw = vis_w;
+		if (dh < vis_h) dh = vis_h;
 	}
 
 	in_draw_size = True;
@@ -516,6 +561,20 @@ int WWWSetDrawSize(Widget w, unsigned int width, unsigned int height) {
 	in_draw_size = False;
 
 	return(0);
+}
+
+void WWWGetScrollPosition(Widget w, int *x, int *y) {
+	WWWWidget rw = (WWWWidget)w;
+	Widget vp = XtParent(w);
+
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		*x = (int)(w->core.x);
+		*y = (int)(w->core.y);
+		return;
+	}
+
+	*x = (int)(rw->www.child->core.x);
+	*y = (int)(rw->www.child->core.y);
 }
 
 /*
@@ -610,36 +669,22 @@ static void WWWMotionAction(Widget w, XEvent *xe, String *params, Cardinal *num_
 	}
 }
 
-/*
- * WWWGetScrollPosition
- */
-void WWWGetScrollPosition(Widget w, int *x, int *y) {
-	WWWWidget rw = (WWWWidget)w;
-	Widget parent = XtParent(w);
-
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
-		*x = (int)(w->core.x);
-		*y = (int)(w->core.y);
-		return;
-	}
-
-	*x = (int)(rw->www.child->core.x);
-	*y = (int)(rw->www.child->core.y);
-}
 
 /*
  * WWWPageUpAction
  */
 static void WWWPageUpAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
-		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y + parent->core.height / 2);
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y + (int)WWWVisibleHeight(vp) / 2);
 		return;
 	}
-
-	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y + rw->www.clip->core.height / 2);
+	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y + (int)rw->www.clip->core.height / 2);
 }
 
 /*
@@ -647,14 +692,16 @@ static void WWWPageUpAction(Widget w, XEvent *xe, String *params, Cardinal *num_
  */
 static void WWWPageDownAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
-		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y - parent->core.height / 2);
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y - (int)WWWVisibleHeight(vp) / 2);
 		return;
 	}
-
-	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y - rw->www.clip->core.height / 2);
+	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y - (int)rw->www.clip->core.height / 2);
 }
 
 /*
@@ -662,14 +709,16 @@ static void WWWPageDownAction(Widget w, XEvent *xe, String *params, Cardinal *nu
  */
 static void WWWPageLeftAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
-		WWWMoveChild((Widget)rw, rw->core.x + parent->core.width / 2, rw->core.y);
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		WWWMoveChild((Widget)rw, rw->core.x + (int)WWWVisibleWidth(vp) / 2, rw->core.y);
 		return;
 	}
-
-	WWWMoveChild((Widget)rw, rw->www.child->core.x + rw->www.clip->core.width / 2, rw->www.child->core.y);
+	WWWMoveChild((Widget)rw, rw->www.child->core.x + (int)rw->www.clip->core.width / 2, rw->www.child->core.y);
 }
 
 /*
@@ -677,14 +726,16 @@ static void WWWPageLeftAction(Widget w, XEvent *xe, String *params, Cardinal *nu
  */
 static void WWWPageRightAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
-		WWWMoveChild((Widget)rw, rw->core.x - parent->core.width / 2, rw->core.y);
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		WWWMoveChild((Widget)rw, rw->core.x - (int)WWWVisibleWidth(vp) / 2, rw->core.y);
 		return;
 	}
-
-	WWWMoveChild((Widget)rw, rw->www.child->core.x - rw->www.clip->core.width / 2, rw->www.child->core.y);
+	WWWMoveChild((Widget)rw, rw->www.child->core.x - (int)rw->www.clip->core.width / 2, rw->www.child->core.y);
 }
 
 /*
@@ -692,13 +743,15 @@ static void WWWPageRightAction(Widget w, XEvent *xe, String *params, Cardinal *n
  */
 static void WWWScrollUpAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
 		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y + 10);
 		return;
 	}
-
 	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y + 10);
 }
 
@@ -707,13 +760,15 @@ static void WWWScrollUpAction(Widget w, XEvent *xe, String *params, Cardinal *nu
  */
 static void WWWScrollDownAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
 		WWWMoveChild((Widget)rw, rw->core.x, rw->core.y - 10);
 		return;
 	}
-
 	WWWMoveChild((Widget)rw, rw->www.child->core.x, rw->www.child->core.y - 10);
 }
 
@@ -722,13 +777,15 @@ static void WWWScrollDownAction(Widget w, XEvent *xe, String *params, Cardinal *
  */
 static void WWWScrollLeftAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
 		WWWMoveChild((Widget)rw, rw->core.x + 10, rw->core.y);
 		return;
 	}
-
 	WWWMoveChild((Widget)rw, rw->www.child->core.x + 10, rw->www.child->core.y);
 }
 
@@ -737,14 +794,54 @@ static void WWWScrollLeftAction(Widget w, XEvent *xe, String *params, Cardinal *
  */
 static void WWWScrollRightAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
-	Widget parent = XtParent((Widget)rw);
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
 
-	if (!rw->www.use_scroll && parent != NULL && XtParent(parent) != NULL) {
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
 		WWWMoveChild((Widget)rw, rw->core.x - 10, rw->core.y);
 		return;
 	}
-
 	WWWMoveChild((Widget)rw, rw->www.child->core.x - 10, rw->www.child->core.y);
+}
+
+/*
+ * WWWScrollHomeAction
+ */
+static void WWWScrollHomeAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		WWWMoveChild((Widget)rw, rw->core.x, 0);
+		return;
+	}
+	WWWMoveChild((Widget)rw, rw->www.child->core.x, 0);
+}
+
+/*
+ * WWWScrollEndAction
+ */
+static void WWWScrollEndAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
+	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	Widget vp = XtParent((Widget)rw);
+	(void)xe;
+	(void)params;
+	(void)num_params;
+
+	if (!rw->www.use_scroll && vp && XtIsSubclass(vp, viewportWidgetClass)) {
+		int bottom_y = (int)WWWVisibleHeight(vp) - (int)rw->core.height;
+		if (bottom_y > 0) bottom_y = 0;
+		WWWMoveChild((Widget)rw, rw->core.x, bottom_y);
+		return;
+	}
+	int bottom_y = (int)rw->www.clip->core.height - (int)rw->www.child->core.height;
+	if (bottom_y > 0) bottom_y = 0;
+	WWWMoveChild((Widget)rw, rw->www.child->core.x, bottom_y);
 }
 
 static void WWWSelectAllAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
@@ -899,10 +996,14 @@ void WWWRequestPaste(Widget w) {
 
 static void WWWPressAction(Widget w, XEvent *xe, String *params, Cardinal *num_params) {
 	WWWWidget rw = (WWWWidget)XtParent(XtParent(w));
+	Widget shell = WWWGetShell(w);
 	(void)params;
 	(void)num_params;
 
-	XtSetKeyboardFocus(XtParent((Widget)rw), w);
+	if (shell)
+		XtSetKeyboardFocus(shell, w);
+	if (XtIsRealized(w))
+		XSetInputFocus(XtDisplay(w), XtWindow(w), RevertToParent, CurrentTime);
 
 	rw->www.selecting = True;
 	rw->www.sel_start_x = xe->xbutton.x;

@@ -2,7 +2,6 @@
  * stack.c
  */
 
-
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +14,7 @@
 typedef enum {
 	StackNewAction,
 	StackBackAction,
+	StackForwardAction,
 	StackReloadAction,
 	StackReplaceAction,
 	StackRedrawAction,
@@ -48,9 +48,9 @@ struct BowStackP {
 
 	bool               toplevel;
 
-	/* list for URL stack */
-	GList              urls;
-	GList              ourls;
+	/* Back & Forward history stacks (head of backhist is current page) */
+	GList              backhist;
+	GList              forwhist;
 };
 
 static void StackGUIResize(BowGUI, void *, unsigned int, unsigned int);
@@ -86,84 +86,99 @@ static char *decode_js_uri(MemPool mp, const char *src) {
 	return out;
 }
 
-/*
- * StackPop
- */
 static bool StackPop(BowStack cs) {
 	void *muck;
 
-	if ((muck = GListPop(cs->urls)) != NULL) {
-		GListAddHead(cs->ourls, muck);
+	if ((muck = GListPop(cs->backhist)) != NULL) {
+		GListAddHead(cs->forwhist, muck);
 		return(true);
 	}
 
 	return(false);
 }
 
-/*
- * StackMessage
- */
 static void StackSinkMessage(void *closure, char *message) {
 	BowStack cs = (BowStack)closure;
 
 	HeadPrintMessage(cs->wc, message);
 }
 
-/*
- * StackEnd
- */
+static void StackSyncNavUI(BowStack cs, bool loading) {
+	if (!cs || !cs->toplevel || !cs->wc)
+		return;
+	HeadUpdateNavState(cs->wc, loading, StackCanBack(cs), StackCanForward(cs));
+}
+
+bool StackCanBack(BowStack cs) {
+	if (!cs || !cs->backhist)
+		return false;
+	void *head = GListGetHead(cs->backhist);
+	return (head != NULL && GListGetNext(cs->backhist) != NULL);
+}
+
+bool StackCanForward(BowStack cs) {
+	if (!cs || !cs->forwhist)
+		return false;
+	return (GListGetHead(cs->forwhist) != NULL);
+}
+
+static void StackClearForward(BowStack cs) {
+	URLInfo *u;
+	if (!cs || !cs->forwhist)
+		return;
+	while ((u = (URLInfo *)GListPop(cs->forwhist)) != NULL) {
+		if (u->url) {
+			free(u->url);
+			u->url = NULL;
+		}
+	}
+}
+
 static void StackSinkEnd(void *closure) {
 	BowStack cs = (BowStack)closure;
 
 	RenderEnd(cs->wn);
+	StackSyncNavUI(cs, false);
 }
 
-/*
- * StackSinkAdd
- */
 static void StackSinkAdd(void *closure) {
 	BowStack cs = (BowStack)closure;
 
 	RenderAdd(cs->wn);
 }
 
-/*
- * StackOpen
- */
 void StackOpen(BowStack cs, BowRequest *wr) {
 	StackOp(cs, wr, StackNewAction);
 }
 
-/*
- * StackHome
- */
 void StackHome(BowStack cs) {
 	URLInfo *u;
 
-	if (GListGetTail(cs->urls) == GListGetHead(cs->urls)) return;
-	if ((u = (URLInfo *)GListGetTail(cs->urls)) == NULL) return;
+	if (GListGetTail(cs->backhist) == GListGetHead(cs->backhist)) return;
+	if ((u = (URLInfo *)GListGetTail(cs->backhist)) == NULL) return;
 	StackOp(cs, RequestCreate(cs->wc->cres, u->url, NULL), StackHomeAction);
 }
 
-/*
- * StackBack
- */
 void StackBack(BowStack cs) {
 	URLInfo *u;
 
-	if (GListGetHead(cs->urls) == NULL) return;
-	if ((u = (URLInfo *)GListGetNext(cs->urls)) == NULL) return;
+	if (GListGetHead(cs->backhist) == NULL) return;
+	if ((u = (URLInfo *)GListGetNext(cs->backhist)) == NULL) return;
 	StackOp(cs, RequestCreate(cs->wc->cres, u->url, NULL), StackBackAction);
 }
 
-/*
- * StackReload
- */
+void StackForward(BowStack cs) {
+	URLInfo *u;
+
+	if ((u = (URLInfo *)GListGetHead(cs->forwhist)) == NULL) return;
+	StackOp(cs, RequestCreate(cs->wc->cres, u->url, NULL), StackForwardAction);
+}
+
 void StackReload(BowStack cs) {
 	URLInfo *u;
 	BowRequest *wr;
 
-	if ((u = GListGetHead(cs->urls)) == NULL) return;
+	if ((u = (URLInfo *)GListGetHead(cs->backhist)) == NULL) return;
 	wr = RequestCreate(cs->wc->cres, u->url, NULL);
 	RequestReload(wr, true);
 	StackOp(cs, wr, StackReloadAction);
@@ -172,9 +187,9 @@ void StackReload(BowStack cs) {
 void StackRedraw(BowStack cs) {
 	URLInfo *u;
 
-	if ((u = GListGetHead(cs->urls)) == NULL) return;
+	if ((u = (URLInfo *)GListGetHead(cs->backhist)) == NULL) return;
 
-/* Preserve live QuickJS DOM state across window resizes */
+	/* Preserve live QuickJS DOM state across window resizes */
 	if (cs->wc != NULL && cs->wc->cres != NULL &&
 		cs->wc->cres->active_html != NULL &&
 		cs->wc->cres->qjs != NULL &&
@@ -192,6 +207,7 @@ void StackCancel(BowStack cs) {
 	if (cs->wp != NULL) SinkCancel(cs->wp);
 	if (cs->pending != NULL) SinkCancel(cs->pending);
 	if (cs->wn != NULL) RenderCancel(cs->wn);
+	StackSyncNavUI(cs, false);
 }
 
 static void BowDispatchDOMClick(BowResources cres, HtmlDom_t *node) {
@@ -238,9 +254,6 @@ static void BowDispatchDOMLoad(BowResources cres) {
 	bow_reEval_js(cres, onload_script);
 }
 
-/*
- * StackAction
- */
 void StackAction(BowStack cs, BowRequest *wr, char *action) {
 	MemPool mp;
 	char *rstr;
@@ -300,10 +313,14 @@ static void StackRenderAction(void *closure, BowRender wn, BowRequest *wr, char 
 	StackAction((BowStack)closure, wr, action);
 }
 
+static void StackGUIResize(BowGUI wd, void *closure, unsigned int  width, unsigned int  height) {
+	StackRedraw((BowStack)closure);
+}
+
 int StackSinkInit(BowSink wp, void *closure) {
 	BowStack cs = (BowStack)closure;
-	URLInfo *u;
-	void *newstate, *curstate;
+	URLInfo *u, *cur;
+	void *newstate = NULL, *curstate = NULL;
 	char *url;
 	char *ctype;
 	BowRenderHooks *rh;
@@ -322,6 +339,7 @@ int StackSinkInit(BowSink wp, void *closure) {
 			} else ViewOpen(cs->wc->cres, wr);
 			SinkDestroy(wp);
 			cs->pending = NULL;
+			StackSyncNavUI(cs, false);
 			return(-1);
 		}
 	}
@@ -331,73 +349,106 @@ int StackSinkInit(BowSink wp, void *closure) {
 		GUIReset(cs->wd);
 		RenderDestroy(cs->wn);
 		cs->wn = NULL;
-	} else curstate = NULL;
+	}
 
 	if (cs->wp != NULL) SinkDestroy(cs->wp);
 	cs->wp = cs->pending;
 	cs->pending = NULL;
 
 	if (cs->action == StackBackAction) {
-		StackPop(cs);
-		u = (URLInfo *)GListGetHead(cs->urls);
-		if (u != NULL)
+		cur = (URLInfo *)GListPop(cs->backhist);
+		if (cur != NULL) {
+			cur->state = curstate;
+			GListAddHead(cs->forwhist, cur);
+		}
+		u = (URLInfo *)GListGetHead(cs->backhist);
+		if (u != NULL) {
 			newstate = u->state;
-		StackPop(cs);
+			free(u->url);
+			u->url = strdup(url ? url : "");
+		} else {
+			u = (URLInfo *)MPCGet(cs->mp, sizeof(URLInfo));
+			u->url = strdup(url ? url : "");
+			GListAddHead(cs->backhist, u);
+		}
+	} else if (cs->action == StackForwardAction) {
+		if ((cur = (URLInfo *)GListGetHead(cs->backhist)) != NULL)
+			cur->state = curstate;
+
+		u = (URLInfo *)GListPop(cs->forwhist);
+		if (u != NULL) {
+			newstate = u->state;
+			free(u->url);
+			u->url = strdup(url ? url : "");
+		} else {
+			u = (URLInfo *)MPCGet(cs->mp, sizeof(URLInfo));
+			u->url = strdup(url ? url : "");
+		}
+		GListAddHead(cs->backhist, u);
 	} else if (cs->action == StackReloadAction ||
 		cs->action == StackReplaceAction) {
-		u = (URLInfo *)GListGetHead(cs->urls);
-		if (u != NULL)
+		u = (URLInfo *)GListGetHead(cs->backhist);
+		if (u != NULL) {
 			newstate = u->state;
-		StackPop(cs);
-	} else if (cs->action == StackHomeAction) {
-		u = (URLInfo *)GListGetTail(cs->urls);
-		if (u != NULL)
-			newstate = u->state;
-		while (StackPop(cs))
-			;
-		MPDestroy(cs->tmp);
-		cs->tmp = MPCreate();
-	} else {
-		if ((u = (URLInfo *)GListGetHead(cs->urls)) != NULL) {
-			u->state = curstate;
+			free(u->url);
+			u->url = strdup(url ? url : "");
+		} else {
+			u = (URLInfo *)MPCGet(cs->mp, sizeof(URLInfo));
+			u->url = strdup(url ? url : "");
+			GListAddHead(cs->backhist, u);
 		}
-		newstate = NULL;
-	}
-
-	if ((u = (URLInfo *)GListPop(cs->ourls)) == NULL) {
+	} else if (cs->action == StackHomeAction) {
+		StackClearForward(cs);
+		u = (URLInfo *)GListGetTail(cs->backhist);
+		if (u != NULL)
+			newstate = u->state;
+		while ((cur = (URLInfo *)GListPop(cs->backhist)) != NULL) {
+			free(cur->url);
+			cur->url = NULL;
+		}
 		u = (URLInfo *)MPCGet(cs->mp, sizeof(URLInfo));
-	}
-	u->url = MPStrDup(cs->tmp, url);
-	u->state = newstate;
+		u->url = strdup(url ? url : "");
+		u->state = newstate;
+		GListAddHead(cs->backhist, u);
+	} else {
+		/* StackNewAction: save scroll state on current entry & clear forward stack */
+		if ((cur = (URLInfo *)GListGetHead(cs->backhist)) != NULL)
+			cur->state = curstate;
+		StackClearForward(cs);
 
-	GListAddHead(cs->urls, u);
+		u = (URLInfo *)MPCGet(cs->mp, sizeof(URLInfo));
+		u->url = strdup(url ? url : "");
+		u->state = NULL;
+		GListAddHead(cs->backhist, u);
+	}
 
 	if ((cs->wn = RenderCreate(cs->wc, cs->wd,
 		cs->wp, rh, NULL, NULL, u->state,
 		cs->rap, cs->rapc)) == NULL) {
 		DownloadOpen(cs->wc->cres, wr);
 		SinkDestroy(wp);
+		StackSyncNavUI(cs, false);
 		return(-1);
 	}
 
+	if (cs->toplevel && cs->wc && cs->wc->hover_url) {
+		free(cs->wc->hover_url);
+		cs->wc->hover_url = NULL;
+	}
+
 	if (cs->toplevel) HeadPrintURL(cs->wc, url);
+	StackSyncNavUI(cs, true);
 
 	return(0);
 }
 
-/*
- * StackGetCurrentURL
- */
 char *StackGetCurrentURL(BowStack cs) {
 	URLInfo *u;
 
-	if ((u = (URLInfo *)GListGetHead(cs->urls)) == NULL) return(NULL);
+	if ((u = (URLInfo *)GListGetHead(cs->backhist)) == NULL) return(NULL);
 	return(u->url);
 }
 
-/*
- * StackOp
- */
 static void StackOp(BowStack cs, BowRequest *wr, StackOpAction action) {
 	BowSinkHooks hooks;
 
@@ -430,14 +481,10 @@ static void StackOp(BowStack cs, BowRequest *wr, StackOpAction action) {
 	}
 
 	cs->pending = SinkCreate(cs->wc->cres, wr);
-	if (cs->pending != NULL) SinkSetHooks(cs->pending, &hooks, cs);
-}
-
-/*
- * StackGUIResize
- */
-static void StackGUIResize(BowGUI wd, void *closure, unsigned int  width, unsigned int  height) {
-	StackRedraw((BowStack)closure);
+	if (cs->pending != NULL) {
+		SinkSetHooks(cs->pending, &hooks, cs);
+		StackSyncNavUI(cs, true);
+	}
 }
 
 BowStack StackCreateToplevel(BowContext wc, Widget widget) {
@@ -449,8 +496,8 @@ BowStack StackCreateToplevel(BowContext wc, Widget widget) {
 	cs->wc = wc;
 	cs->mp = mp;
 	cs->tmp = MPCreate();
-	cs->urls = GListCreateX(mp);
-	cs->ourls = GListCreateX(mp);
+	cs->backhist = GListCreateX(mp);
+	cs->forwhist = GListCreateX(mp);
 	cs->rap = StackRenderAction;
 	cs->rapc = cs;
 
@@ -474,8 +521,8 @@ BowStack StackCreate(BowStack parent, int x, int y, unsigned int width,
 	cs->wc = parent->wc;
 	cs->mp = mp;
 	cs->tmp = MPCreate();
-	cs->urls = GListCreateX(mp);
-	cs->ourls = GListCreateX(mp);
+	cs->backhist = GListCreateX(mp);
+	cs->forwhist = GListCreateX(mp);
 	cs->rap = StackRenderAction;
 	cs->rapc = cs;
 	GListAddHead(parent->wc->cres->stacks, cs);
@@ -487,31 +534,29 @@ BowStack StackCreate(BowStack parent, int x, int y, unsigned int width,
 	return(cs);
 }
 
-/*
- * StackToRender
- */
 BowRender StackToRender(BowStack cs) {
 	return(cs->wn);
 }
 
-/*
- * StackToGUI
- */
+
 BowGUI StackToGUI(BowStack cs) {
 	return(cs->wd);
 }
 
-/*
- * StackSetRender
- */
 void StackSetRender(BowStack cs, BowRenderHooks *rh) {
 	cs->rh = rh;
 }
 
-/*
- * StackDestroy
- */
 void StackDestroy(BowStack cs) {
+	URLInfo *u;
+	if (cs->backhist) {
+		while ((u = (URLInfo *)GListPop(cs->backhist)) != NULL)
+			free(u->url);
+	}
+	if (cs->forwhist) {
+		while ((u = (URLInfo *)GListPop(cs->forwhist)) != NULL)
+			free(u->url);
+	}
 	if (cs->pending != NULL) SinkDestroy(cs->pending);
 	if (cs->wp != NULL) SinkDestroy(cs->wp);
 	if (cs->wn != NULL) RenderDestroy(cs->wn);
@@ -521,9 +566,6 @@ void StackDestroy(BowStack cs) {
 	MPDestroy(cs->mp);
 }
 
-/*
- * StackFromGUI
- */
 BowStack StackFromGUI(BowContext wc, BowGUI wd) {
 	BowStack cs;
 
@@ -535,9 +577,6 @@ BowStack StackFromGUI(BowContext wc, BowGUI wd) {
 	return(NULL);
 }
 
-/*
- * StackGetParent
- */
 BowStack StackGetParent(BowStack cs) {
 	return(cs->parent);
 }

@@ -98,6 +98,12 @@ typedef struct imagestate {
 	bool special_blacklist[256];      /* already tried to allocate pixel once */
 	bool special_real_blacklist[256]; /* really tried to allocate pixel once */
 
+	Pixmap xr_pixmap;
+	Picture xr_src_pic;
+	Picture xr_dst_pic;
+	unsigned int xr_w;
+	unsigned int xr_h;
+
 	/* control stuff */
 	BowSink wp;
 	BowGUI wd;
@@ -727,53 +733,104 @@ static inline void blend_onwhite(unsigned char *dst, unsigned char *src) {
 
 static void draw_image(ImageState *on, Drawable d, GC gc, int x, int y,
 	unsigned char *_image, int width, int height) {
-	int i, j, depth = on->depth;
-	int bitmap_pad = XBitmapPad(on->dpy);
-	int format = depth == 1 ? XYBitmap : ZPixmap;
-	int offset = 0;
-	int bytes_per_line = 0;
+	Display *dpy = on->dpy;
+	(void)gc;
 
 	if (width <= 0 || height <= 0 || !_image)
 		return;
 
-	on->xi = XCreateImage(on->dpy, on->v, on->depth, format, offset, NULL,
-		width, height, bitmap_pad, bytes_per_line);
-	if (!on->xi) {
-		fprintf(stderr, "Failed to create XImage.\n");
+	XRenderPictFormat *argb_fmt = XRenderFindStandardFormat(dpy, PictStandardARGB32);
+	XRenderPictFormat *win_fmt = XRenderFindVisualFormat(dpy, on->v);
+	if (!argb_fmt || !win_fmt)
 		return;
+
+	if (on->xr_src_pic != None) {
+		XRenderFreePicture(dpy, on->xr_src_pic);
+		on->xr_src_pic = None;
+	}
+	if (on->xr_pixmap != None) {
+		XFreePixmap(dpy, on->xr_pixmap);
+		on->xr_pixmap = None;
+	}
+	if (on->xr_dst_pic == None) {
+		XRenderPictureAttributes pa;
+		memset(&pa, 0, sizeof(pa));
+		on->xr_dst_pic = XRenderCreatePicture(dpy, d, win_fmt, 0, &pa);
 	}
 
-	on->xi->data = malloc(on->xi->bytes_per_line * height);
-	if (!on->xi->data) {
-		fprintf(stderr, "Memory allocation failed.\n");
-		XDestroyImage(on->xi);
-		on->xi = NULL;
+	size_t npixels = (size_t)width * (size_t)height;
+	uint32_t *premul = (uint32_t *)malloc(npixels * sizeof(uint32_t));
+	if (!premul)
 		return;
-	}
 
-#ifdef BOW_LITTLE_ENDIAN
-	on->xi->byte_order = on->xi->bitmap_bit_order = LSBFirst;
-#else
-	on->xi->byte_order = on->xi->bitmap_bit_order = MSBFirst;
-#endif
-
-	// Fill XImage pixels
-	for (i = 0; i < height; i++) {
-		for (j = 0; j < width; j++) {
-			unsigned char rgb[3];
-			blend_onwhite(rgb, _image + (i * width + j) * 4);
-			unsigned long pixel = (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
-			XPutPixel(on->xi, j, i, pixel);
+	size_t idx;
+	for (idx = 0; idx < npixels; idx++) {
+		uint32_t r = _image[idx * 4 + 0];
+		uint32_t g = _image[idx * 4 + 1];
+		uint32_t b = _image[idx * 4 + 2];
+		uint32_t a = _image[idx * 4 + 3];
+		if (a == 0) {
+			premul[idx] = 0;
+		} else if (a == 255) {
+			premul[idx] = (0xFFU << 24) | (r << 16) | (g << 8) | b;
+		} else {
+			uint32_t pr = (r * a + 127U) / 255U;
+			uint32_t pg = (g * a + 127U) / 255U;
+			uint32_t pb = (b * a + 127U) / 255U;
+			premul[idx] = (a << 24) | (pr << 16) | (pg << 8) | pb;
 		}
 	}
 
-	SetSize(on);
-	if (on->xi->depth == 1) {
-		XSetForeground(on->dpy, gc, on->fg);
-		XSetBackground(on->dpy, gc, on->bg);
+	XVisualInfo vinfo;
+	Visual *argb_vis = on->v;
+	if (XMatchVisualInfo(dpy, DefaultScreen(dpy), 32, TrueColor, &vinfo))
+		argb_vis = vinfo.visual;
+
+	Pixmap pm = XCreatePixmap(dpy, RootWindow(dpy, DefaultScreen(dpy)),
+		(unsigned int)width, (unsigned int)height, 32);
+	XImage *xi = XCreateImage(dpy, argb_vis, 32, ZPixmap, 0,
+		(char *)premul, (unsigned int)width, (unsigned int)height, 32, 0);
+	if (!xi) {
+		free(premul);
+		XFreePixmap(dpy, pm);
+		return;
 	}
 
-	XPutImage(on->dpy, d, gc, on->xi, 0, 0, x, y, width, height);
+	GC pm_gc = XCreateGC(dpy, pm, 0, NULL);
+	XPutImage(dpy, pm, pm_gc, xi, 0, 0, 0, 0, (unsigned int)width, (unsigned int)height);
+	XFreeGC(dpy, pm_gc);
+	XDestroyImage(xi); /* frees premul */
+
+	XRenderPictureAttributes pa;
+	memset(&pa, 0, sizeof(pa));
+	pa.repeat = RepeatNone;
+	on->xr_pixmap = pm;
+	on->xr_src_pic = XRenderCreatePicture(dpy, pm, argb_fmt, CPRepeat, &pa);
+	on->xr_w = (unsigned int)width;
+	on->xr_h = (unsigned int)height;
+	XRenderSetPictureFilter(dpy, on->xr_src_pic, FilterBilinear, NULL, 0);
+
+	/* Report natural dimensions to layout if caller didn't force explicit width/height */
+	unsigned int fw = 0, fh = 0;
+	if (GUIGetDimensions(on->wd, &fw, &fh) == -1 || fw == 0 || fh == 0) {
+		GUISetScrollBar(on->wd, false);
+		GUISetInitialDimensions(on->wd, on->xr_w, on->xr_h);
+		GUISetDimensions(on->wd, on->xr_w, on->xr_h);
+		fw = on->xr_w;
+		fh = on->xr_h;
+	}
+
+	if (fw != on->xr_w || fh != on->xr_h) {
+		XTransform xform = {{
+			{XDoubleToFixed((double)on->xr_w / (double)fw), 0, 0},
+			{0, XDoubleToFixed((double)on->xr_h / (double)fh), 0},
+			{0, 0, XDoubleToFixed(1.0)}
+		}};
+		XRenderSetPictureTransform(dpy, on->xr_src_pic, &xform);
+	}
+
+	XRenderComposite(dpy, PictOpOver, on->xr_src_pic, None, on->xr_dst_pic,
+		0, 0, 0, 0, x, y, fw, fh);
 }
 
 static void MemoryToXImage(void *pointer, int x, int y) {
@@ -978,6 +1035,21 @@ static void ImageDestroy(void *closure) {
 	  /* free specially allocated colors here? */
 	}
 
+	if (is->xr_src_pic != None) {
+		XRenderFreePicture(is->dpy, is->xr_src_pic);
+		is->xr_src_pic = None;
+	}
+
+	if (is->xr_dst_pic != None) {
+		XRenderFreePicture(is->dpy, is->xr_dst_pic);
+		is->xr_dst_pic = None;
+	}
+
+	if (is->xr_pixmap != None) {
+		XFreePixmap(is->dpy, is->xr_pixmap);
+		is->xr_pixmap = None;
+	}
+
 	MPDestroy(is->mp);
 }
 
@@ -1084,18 +1156,23 @@ static bool ImageExpose(void *closure, int ex, int ey,
 	ImageState *is = (ImageState *)closure;
 	unsigned int height;
 
+	if (is->xr_src_pic != None && is->xr_dst_pic != None) {
+		unsigned int fw = 0, fh = 0;
+		GUIGetDimensions(is->wd, &fw, &fh);
+		if (fw == 0) fw = is->xr_w;
+		if (fh == 0) fh = is->xr_h;
+		XRenderComposite(is->dpy, PictOpOver, is->xr_src_pic, None, is->xr_dst_pic,
+			ex, ey, 0, 0, ex, ey, ewidth, eheight);
+		return(true);
+	}
+
 	if (is->xi == NULL) return(true);
-
 	if (ey > is->last_line) return(true);
-
 	if (ey + eheight > is->last_line) height = is->last_line - ey;
 	else height = eheight;
 
 	XPutImage(is->dpy, is->win, is->ic->gc, is->xi,
-		ex, ey,
-		ex, ey,
-		ewidth, height + 1);
-
+		ex, ey, ex, ey, ewidth, height + 1);
 	return(true);
 }
 

@@ -28,6 +28,7 @@
 
 #include <openssl/err.h>
 #include "url.h"
+#include "WWW.h"
 #include <tls.h>
 #include <athena.h>
 

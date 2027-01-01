@@ -1238,19 +1238,19 @@ void XawViewportSetLocation(Widget gw, float xoff, float yoff) {
     MoveChild (w, -x, -y);
 }
 
-void XawViewportSetCoordinates (Widget gw, Position x, Position y) {
-    ViewportWidget w = (ViewportWidget) gw;
-    Widget child = w->viewport.child;
+void XawViewportSetCoordinates(Widget gw, Position x, Position y) {
+	ViewportWidget w = (ViewportWidget)gw;
+	Widget child = w->viewport.child;
 
-    if (x > (int)child->core.width)
-      x = child->core.width;
-    else if (x < 0)
-      x = child->core.x;
+	if (x > (int)child->core.width)
+		x = child->core.width;
+	else if (x < 0)
+		x = 0;
 
-    if (y > (int)child->core.height)
-      y = child->core.height;
-    else if (y < 0)
-      y = child->core.y;
+	if (y > (int)child->core.height)
+		y = child->core.height;
+	else if (y < 0)
+		y = 0;
 
-    MoveChild (w, -x, -y);
+	MoveChild(w, -x, -y);
 }

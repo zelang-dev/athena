@@ -215,16 +215,18 @@ static bool HTMLMotion(void *closure, int x, int y) {
 		if (InAnchor(x, y, a->box)) break;
 	}
 
-	if (a == NULL || a->p == NULL) RenderSendMessage(li->wn, NULL);
-	else HTMLPrintAnchor(li, a, x, y, false);
-	li->over = a;
+	if (a != li->over) {
+		li->over = a;
+		if (a == NULL || a->p == NULL) {
+			RenderSendMessage(li->wn, "");
+		} else {
+			HTMLPrintAnchor(li, a, x, y, false);
+		}
+	}
 
 	return(true);
 }
 
-/*
- * HTMLQuery
- */
 static byte *HTMLQuery(void *closure, char *key) {
 	HTMLInfo li = (HTMLInfo)closure;
 
@@ -234,15 +236,116 @@ static byte *HTMLQuery(void *closure, char *key) {
 	return(NULL);
 }
 
+static const char *HTMLStrCaseStr(const char *haystack, const char *needle) {
+	size_t nlen;
+	if (!haystack || !needle || !*needle)
+		return NULL;
+	nlen = strlen(needle);
+	for (; *haystack; haystack++) {
+		if (tolower((unsigned char)*haystack) == tolower((unsigned char)*needle)) {
+			if (strncasecmp(haystack, needle, nlen) == 0)
+				return haystack;
+		}
+	}
+	return NULL;
+}
+
+static void HTMLClearSearchHighlight(HTMLInfo li) {
+	HTMLBox b;
+	if (!li || !li->textboxes)
+		return;
+	for (b = (HTMLBox)GListGetHead(li->textboxes); b != NULL;
+		b = (HTMLBox)GListGetNext(li->textboxes)) {
+		if (HTMLTestB(b, BOX_SELECT)) {
+			HTMLClearB(b, BOX_SELECT);
+			HTMLRenderBox(li, NULL, b);
+		}
+	}
+}
+
 /*
  * HTMLSearch
  *
- * And here's an interesting development...there is no way to do a
- * search for text unless another field is added to HTMLBox.  That
- * is unsavory.  Work on this later.
+ * mode: 0 = next match (or first match if key changed), 1 = previous match, -1 = clear highlight
+ * Returns: 1-based match index on hit, 0 if not found, -1 on invalid input.
  */
 static int HTMLSearch(void *closure, char *key, int mode) {
-	return(-1);
+	HTMLInfo li = (HTMLInfo)closure;
+	HTMLBox matches[512];
+	HTMLBox b;
+	int total = 0;
+
+	if (!li)
+		return -1;
+
+	HTMLClearSearchHighlight(li);
+
+	if (mode < 0 || key == NULL || key[0] == '\0' || li->textboxes == NULL) {
+		free(li->search_key);
+		li->search_key = NULL;
+		li->search_index = -1;
+		if (li->dpy && li->win != None)
+			XClearArea(li->dpy, li->win, 0, 0, 0, 0, True);
+		return 0;
+	}
+
+	for (b = (HTMLBox)GListGetHead(li->textboxes); b != NULL;
+		b = (HTMLBox)GListGetNext(li->textboxes)) {
+		const char *txt = HTMLGetBoxText(b);
+		if (txt != NULL && HTMLStrCaseStr(txt, key) != NULL) {
+			if (total < 512)
+				matches[total] = b;
+			total++;
+		}
+	}
+
+	if (total == 0) {
+		free(li->search_key);
+		li->search_key = strdup(key);
+		li->search_index = -1;
+		if (li->dpy && li->win != None)
+			XClearArea(li->dpy, li->win, 0, 0, 0, 0, True);
+		return 0;
+	}
+
+	int capped = (total > 512) ? 512 : total;
+	bool same_key = (li->search_key != NULL && strcasecmp(li->search_key, key) == 0);
+
+	if (!same_key) {
+		free(li->search_key);
+		li->search_key = strdup(key);
+		li->search_index = (mode == 1) ? (capped - 1) : 0;
+	} else if (mode == 1) {
+		li->search_index = (li->search_index <= 0) ? (capped - 1) : (li->search_index - 1);
+	} else {
+		li->search_index = (li->search_index + 1) % capped;
+	}
+
+	HTMLBox target = matches[li->search_index];
+	HTMLSetB(target, BOX_SELECT);
+	HTMLRenderBox(li, NULL, target);
+
+	/* Scroll viewport so the matched text box is visible with context margin */
+	unsigned int view_w = 0, view_h = 0;
+	int cur_x = 0, cur_y = 0;
+	GUIGetDimensions(li->wd, &view_w, &view_h);
+	GUIGetScrollPosition(li->wd, &cur_x, &cur_y);
+
+	int scroll_x = cur_x;
+	int scroll_y = target->y - ((view_h > 80) ? (int)(view_h / 3) : 20);
+	if (scroll_y < 0)
+		scroll_y = 0;
+	if (target->x < cur_x || target->x + (int)target->width > cur_x + (int)view_w) {
+		scroll_x = target->x - 20;
+		if (scroll_x < 0)
+			scroll_x = 0;
+	}
+
+	GUISetScrollPosition(li->wd, scroll_x, scroll_y);
+	if (li->dpy && li->win != None)
+		XClearArea(li->dpy, li->win, 0, 0, 0, 0, True);
+
+	return li->search_index + 1;
 }
 
 /*
@@ -268,9 +371,6 @@ static void HTMLCancel(void *closure) {
 	}
 }
 
-/*
- * HTMLDestroy
- */
 static void HTMLDestroy(void *closure) {
 	HTMLInfo li = (HTMLInfo)closure;
 	BowSink wp;
@@ -294,6 +394,15 @@ static void HTMLDestroy(void *closure) {
 	if (li->wt != NULL) TaskRemove(li->cres, li->wt);
 	if (li->sto != NULL) TimeOutDestroy(li->sto);
 	if (li->hs != NULL) MLDestroy(li->hs);
+
+	free(li->search_key);
+	li->search_key = NULL;
+
+	if (li->xr_pic != None && li->dpy != NULL) {
+		XRenderFreePicture(li->dpy, li->xr_pic);
+		li->xr_pic = None;
+		li->xr_pic_win = None;
+	}
 
 	MPDestroy(li->mp);
 }

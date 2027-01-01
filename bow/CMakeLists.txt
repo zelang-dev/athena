@@ -290,6 +290,9 @@ install(
 install(TARGETS ${PROJECT_NAME} DESTINATION lib)
 if(BUILD_APP)
 	install(TARGETS ${PROJECT_NAME}.app DESTINATION bin)
+	if(NOT EXISTS "${BUILD_DIR}/data")
+		file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/data DESTINATION ${BUILD_DIR})
+	endif()
 endif(BUILD_APP)
 
 install(DIRECTORY include DESTINATION include)

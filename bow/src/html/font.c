@@ -2,29 +2,10 @@
  * font.c
  *
  * libhtml - HTML->X renderer
- *
- * Copyright (c) 1995-1997, John Kilburg <john@cs.unlv.edu>
- *
- * This program is free software; you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation; either version 2 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program; if not, write to the Free Software
- * Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
  */
 
-
+#include <sys/stat.h>
 #include <stdio.h>
-
-
-
 #include "html.h"
 
 /*
@@ -68,22 +49,152 @@ struct HTMLFontListP {
 	char **names;
 };
 
-static void ParseXLFD _ArgProto((MemPool, char *, HTMLFont));
-static HTMLFontList GetFontList _ArgProto((HTMLClass, char *));
-static void FreeFontList _ArgProto((HTMLClass, HTMLFontList));
-static XFontStruct *GetFont _ArgProto((HTMLClass, HTMLFontList, int));
+static void ParseXLFD(MemPool, char *, HTMLFont);
+static HTMLFontList GetFontList(HTMLClass, char *);
+static void FreeFontList(HTMLClass, HTMLFontList);
+static XFontStruct *GetFont(HTMLClass, HTMLFontList, int);
 
-/*
- * ParseXLFD
- *
- * Yipe!
- */
-static void
-ParseXLFD(mp, xlfd, lfi)
-MemPool mp;
-char *xlfd;
-HTMLFont lfi;
-{
+extern XRenderFont *XrLoadBDFFont(Display *dpy, const char *bdf_path);
+extern void XrFreeFont(XRenderFont *font);
+extern void InitBuiltinFont(Display *dpy, XRenderPictFormat *a8_fmt, XRenderFont *out_font);
+
+static XRenderFont *LoadBundledBDF(Display *dpy, const char *filename) {
+	const char *env_dir = getenv("ATHENA_DATA");
+	const char *dirs[] = {
+		ATHENA_DATA,
+		"/usr/local/share/athena",
+		"../share",
+		"./share",
+		env_dir,
+		NULL
+	};
+	char path[1024];
+	int i;
+
+	if (!dpy || !filename)
+		return NULL;
+
+	for (i = 0; dirs[i] != NULL; i++) {
+		if (!dirs[i] || !*dirs[i])
+			continue;
+		snprintf(path, sizeof(path), "%s/fonts/%s", dirs[i], filename);
+		XRenderFont *xf = XrLoadBDFFont(dpy, path);
+		if (xf != NULL)
+			return xf;
+	}
+	return NULL;
+}
+
+static XRenderFont *CreateBuiltinXRFont(Display *dpy) {
+	XRenderPictFormat *a8 = XRenderFindStandardFormat(dpy, PictStandardA8);
+	if (!a8)
+		return NULL;
+	XRenderFont *xf = (XRenderFont *)calloc(1, sizeof(XRenderFont));
+	if (!xf)
+		return NULL;
+	InitBuiltinFont(dpy, a8, xf);
+	return xf;
+}
+
+static const char *PickPropBDFName(int scale, int style) {
+	/* style: 0 = regular, 1 = bold, 2 = italic, 3 = bold+italic */
+	if (scale >= 4) {
+		if (style == 3) return "timBI24.bdf";
+		if (style == 1) return "timB24.bdf";
+		if (style == 2) return "timI24.bdf";
+		return "timR24.bdf";
+	}
+	if (scale == 3) {
+		if (style == 3) return "helvBO14.bdf";
+		if (style == 1) return "helvB14.bdf";
+		if (style == 2) return "helvO14.bdf";
+		return "tahoma-16.bdf";
+	}
+	if (scale == 2) {
+		if (style == 3) return "helvBO12.bdf";
+		if (style == 1) return "helvB12.bdf";
+		if (style == 2) return "helvO12.bdf";
+		return "helvR12.bdf";
+	}
+	if (scale == 1) {
+		if (style == 3) return "helvBO10.bdf";
+		if (style == 1) return "helvB10.bdf";
+		if (style == 2) return "helvO10.bdf";
+		return "helvR10.bdf";
+	}
+	/* scale == 0 (small/subscript) */
+	if (style == 1 || style == 3) return "timB08.bdf";
+	if (style == 2) return "timI08.bdf";
+	return "tahoma-9.bdf";
+}
+
+static const char *PickFixedBDFName(int scale, int style) {
+	if (scale >= 3) {
+		if (style & 1) return "courB14.bdf";
+		if (style & 2) return "courO14.bdf";
+		return "courR14.bdf";
+	}
+	if (scale == 2) {
+		if (style & 1) return "courB12.bdf";
+		if (style & 2) return "courO12.bdf";
+		return "courR12.bdf";
+	}
+	if (style & 1) return "courB10.bdf";
+	if (style & 2) return "courO10.bdf";
+	return "courR10.bdf";
+}
+
+XRenderFont *HTMLGetXRFont(HTMLInfo li, HTMLEnv env) {
+	HTMLClass lc = li->lc;
+	HTMLFont lfi = env->fi;
+	int ev_base = 0, err_base = 0;
+
+	if (!lc || !lc->dpy || !XRenderQueryExtension(lc->dpy, &ev_base, &err_base))
+		return NULL;
+
+	if (lfi == NULL) {
+		lfi = HTMLDupFont(li, li->cfi);
+		env->fi = lfi;
+	}
+
+	int scale = lfi->scale;
+	if (scale < 0) scale = 0;
+	if (scale >= FONT_SCALE_COUNT) scale = FONT_SCALE_COUNT - 1;
+
+	int style = ((lfi->weight > 0) ? 1 : 0) | ((lfi->slant > 0) ? 2 : 0);
+	XRenderFont **slot = lfi->fixed ? &lc->xr_fixed[scale][style] : &lc->xr_prop[scale][style];
+
+	if (*slot != NULL)
+		return *slot;
+
+	const char *bdf = lfi->fixed ? PickFixedBDFName(scale, style) : PickPropBDFName(scale, style);
+	XRenderFont *xf = LoadBundledBDF(lc->dpy, bdf);
+	if (xf == NULL)
+		xf = LoadBundledBDF(lc->dpy, (scale >= 3) ? "tahoma-16.bdf" : "tahoma-9.bdf");
+	if (xf == NULL) {
+		if (lc->xr_default == NULL)
+			lc->xr_default = CreateBuiltinXRFont(lc->dpy);
+		xf = lc->xr_default;
+	}
+
+	*slot = xf;
+	return xf;
+}
+
+int HTMLXRTextWidth(XRenderFont *xf, const char *s, size_t len) {
+	size_t i;
+	int total = 0;
+	if (!xf || !s)
+		return 0;
+	for (i = 0; i < len; i++) {
+		unsigned char ch = (unsigned char)s[i];
+		int adv = xf->advances[ch];
+		total += (adv > 0) ? adv : 8;
+	}
+	return total;
+}
+
+static void ParseXLFD(MemPool mp, char *xlfd, HTMLFont lfi) {
 	char *fields[XLFD_COUNT];
 	int i;
 	char *t;
@@ -110,19 +221,9 @@ HTMLFont lfi;
 		strcmp(fields[XLFD_SLANT], "o") == 0) {
 		lfi->slant = 1;
 	} else lfi->slant = 0;
-
-	return;
 }
 
-/*
- * GetFont
- */
-static XFontStruct *
-GetFont(lc, fl, i)
-HTMLClass lc;
-HTMLFontList fl;
-int i;
-{
+static XFontStruct *GetFont(HTMLClass lc, HTMLFontList fl, int i) {
 	if (fl->fontInfo[i].xfi == NULL) {
 		fl->fontInfo[i].xfi = XLoadQueryFont(lc->dpy, fl->names[i]);
 		if (fl->fontInfo[i].xfi == NULL) return(lc->defaultFont);
@@ -130,14 +231,7 @@ int i;
 	return(fl->fontInfo[i].xfi);
 }
 
-/*
- * HTMLGetFont
- */
-XFontStruct *
-HTMLGetFont(li, env)
-HTMLInfo li;
-HTMLEnv env;
-{
+XFontStruct *HTMLGetFont(HTMLInfo li, HTMLEnv env) {
 	int i;
 	HTMLClass lc = li->lc;
 	HTMLFont lfi;
@@ -198,14 +292,8 @@ HTMLEnv env;
 	return(lc->defaultFont);
 }
 
-/*
- * GetFontList
- */
-static HTMLFontList
-GetFontList(lc, pattern)
-HTMLClass lc;
-char *pattern;
-{
+
+static HTMLFontList GetFontList(HTMLClass lc, char *pattern) {
 	int count;
 	int scale_count;
 	int i, j, k;
@@ -216,9 +304,18 @@ char *pattern;
 
 	fl->names = XListFonts(lc->dpy, pattern, 999, &count);
 	if (fl->names == NULL || count == 0) {
-		fprintf(stderr, "Could not get font list\n");
-		fflush(stderr);
-		exit(1);
+		fl->names = XListFonts(lc->dpy, "-*-*-*-*-*-*-*-*-*-*-*-*-iso8859-1", 999, &count);
+	}
+
+	if (fl->names == NULL || count == 0) {
+		fl->names = XListFonts(lc->dpy, "*", 64, &count);
+	}
+
+	if (fl->names == NULL || count == 0) {
+		fl->count = 0;
+		for (i = 0; i < FONT_SCALE_COUNT; i++)
+			fl->scale[i] = lc->defaultFont->ascent + lc->defaultFont->descent;
+		return fl;
 	}
 
 	fl->fontInfo = (HTMLFont)MPCGet(lc->mp, sizeof(struct HTMLFontP) * count);
@@ -283,13 +380,7 @@ char *pattern;
 	return(fl);
 }
 
-/*
- * HTMLSetupFonts
- */
-void
-HTMLSetupFonts(li)
-HTMLInfo li;
-{
+void HTMLSetupFonts(HTMLInfo li) {
 	char *name;
 	HTMLClass lc = li->lc;
 
@@ -312,10 +403,15 @@ HTMLInfo li;
 	 */
 	name = ResourceGetString(li->cres, "html.defaultFont");
 	if (name == NULL) name = "variable";
-	if ((lc->defaultFont = XLoadQueryFont(li->dpy, name)) == NULL) {
-		fprintf(stderr, "Could not get default font.\n");
+	lc->defaultFont = XLoadQueryFont(li->dpy, name);
+	if (lc->defaultFont == NULL)
+		lc->defaultFont = XLoadQueryFont(li->dpy, "fixed");
+	if (lc->defaultFont == NULL)
+		lc->defaultFont = XLoadQueryFont(li->dpy, "*");
+	if (lc->defaultFont == NULL) {
+		fprintf(stderr, "Could not get any X11 default font.\n");
 		fflush(stderr);
-		exit(1);
+		return;
 	}
 
 	/*
@@ -339,14 +435,7 @@ HTMLInfo li;
 	return;
 }
 
-/*
- * FreeFontList
- */
-static void
-FreeFontList(lc, fl)
-HTMLClass lc;
-HTMLFontList fl;
-{
+static void FreeFontList(HTMLClass lc, HTMLFontList fl) {
 	int i;
 
 	if (fl->fontInfo != NULL) {
@@ -358,81 +447,62 @@ HTMLFontList fl;
 		}
 	}
 	if (fl->names != NULL) XFreeFontNames(fl->names);
-
-	return;
 }
 
-/*
- * HTMLFreeFonts
- */
-void
-HTMLFreeFonts(lc)
-HTMLClass lc;
-{
+void HTMLFreeFonts(HTMLClass lc) {
+	int s, st;
 	if (lc->prop != NULL) FreeFontList(lc, lc->prop);
 	if (lc->fixed != NULL) FreeFontList(lc, lc->fixed);
 
-	if (lc->defaultFont != NULL) XFreeFont(lc->dpy, lc->defaultFont);
+	for (s = 0; s < FONT_SCALE_COUNT; s++) {
+		for (st = 0; st < 4; st++) {
+			if (lc->xr_prop[s][st] != NULL && lc->xr_prop[s][st] != lc->xr_default) {
+				XrFreeFont(lc->xr_prop[s][st]);
+				lc->xr_prop[s][st] = NULL;
+			}
+			if (lc->xr_fixed[s][st] != NULL && lc->xr_fixed[s][st] != lc->xr_default) {
+				XrFreeFont(lc->xr_fixed[s][st]);
+				lc->xr_fixed[s][st] = NULL;
+			}
+		}
+	}
 
-	return;
+	if (lc->xr_default != NULL) {
+		XrFreeFont(lc->xr_default);
+		lc->xr_default = NULL;
+	}
+
+	if (lc->defaultFont != NULL)
+		XFreeFont(lc->dpy, lc->defaultFont);
 }
 
-HTMLFont
-HTMLDupFont(li, f)
-HTMLInfo li;
-HTMLFont f;
-{
+HTMLFont HTMLDupFont(HTMLInfo li, HTMLFont f) {
 	HTMLFont n;
 	n = (HTMLFont)MPCGet(li->mp, sizeof(struct HTMLFontP));
 	memcpy(n, f, sizeof(struct HTMLFontP));
 	return(n);
 }
 
-void
-HTMLAddFontWeight(f)
-HTMLFont f;
-{
+void HTMLAddFontWeight(HTMLFont f) {
 	f->weight++;
-	return;
 }
 
-void
-HTMLAddFontSlant(f)
-HTMLFont f;
-{
+void HTMLAddFontSlant(HTMLFont f) {
 	f->slant++;
-	return;
 }
 
-void
-HTMLAddFontScale(f)
-HTMLFont f;
-{
+void HTMLAddFontScale(HTMLFont f) {
 	f->scale++;
-	return;
 }
 
-void
-HTMLSetFontScale(f, scale)
-HTMLFont f;
-int scale;
-{
+void HTMLSetFontScale(HTMLFont f, int scale) {
 	f->scale = scale;
-	return;
 }
 
-void
-HTMLSetFontProp(f)
-HTMLFont f;
-{
+void HTMLSetFontProp(HTMLFont f) {
 	f->fixed = false;
-	return;
 }
 
-void
-HTMLSetFontFixed(f)
-HTMLFont f;
-{
+void HTMLSetFontFixed(HTMLFont f) {
 	f->fixed = true;
-	return;
 }

@@ -211,16 +211,19 @@ struct HTMLStateP
 
 struct HTMLClassP
 {
-  MemPool     mp;
-  bool        font_setup_done;
+  MemPool      mp;
+  bool         font_setup_done;
   Display     *dpy;
   XFontStruct *defaultFont;
   HTMLFontList prop;
   HTMLFontList fixed;
-  GList       oldstates;
-  GList       fonts;
-  GList       contexts;
-  CSSContext  css;
+  XRenderFont *xr_prop[6][4];   /* [scale 0..5][style: 0=reg, 1=bold, 2=italic, 3=bold-italic] */
+  XRenderFont *xr_fixed[6][4];
+  XRenderFont *xr_default;
+  GList        oldstates;
+  GList        fonts;
+  GList        contexts;
+  CSSContext   css;
 };
 
 struct HTMLInfoP
@@ -230,6 +233,8 @@ struct HTMLInfoP
   Display     *dpy;
   Window      win;
   GC          gc;
+  Picture     xr_pic;
+  Window      xr_pic_win;
   Pixel       anchor_color;
   Pixel       anchor_select_color;
   Pixel       fg, bg;
@@ -285,6 +290,9 @@ struct HTMLInfoP
   bool        noframeset;
   bool        framesonly;
   GList       framesets;            /* list of frames */
+
+  char	*search_key;
+  int	search_index;
 
   /* configurable goodies */
   int         textLineSpace;
@@ -377,6 +385,8 @@ HTMLEnv HTMLGetIDEnv(HTMLEnv, HTMLTagID);
  * font.c
  */
 XFontStruct *HTMLGetFont(HTMLInfo, HTMLEnv);
+XRenderFont *HTMLGetXRFont(HTMLInfo, HTMLEnv);
+int HTMLXRTextWidth(XRenderFont *, const char *, size_t);
 void HTMLSetupFonts(HTMLInfo);
 void HTMLFreeFonts(HTMLClass);
 void HTMLAddFontSlant(HTMLFont);
@@ -510,6 +520,7 @@ void HTMLPlainEnd(HTMLInfo, HTMLEnv, MLElement);
 void HTMLFillData(HTMLInfo, HTMLEnv, MLElement);
 void HTMLPreData(HTMLInfo, HTMLEnv, MLElement);
 void HTMLPlainData(HTMLInfo, HTMLEnv, MLElement);
+const char *HTMLGetBoxText(HTMLBox);
 
 /*
  * misc.c

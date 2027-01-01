@@ -44,6 +44,7 @@ typedef struct {
 	unsigned int width;
 	unsigned int height;
 	Pixmap       pixmap;
+	Picture      picture;
 	GC           gc;
 } HTMLCanvasData;
 
@@ -469,6 +470,11 @@ static void DestroyCanvas(HTMLInfo li, HTMLBox box) {
 		}
 		cd->pixmap = None;
 	}
+
+	if (cd->picture != None) {
+		XRenderFreePicture(li->dpy, cd->picture);
+		cd->picture = None;
+	}
 }
 
 static void RenderCanvas(HTMLInfo li, HTMLBox box, Region r) {
@@ -553,6 +559,19 @@ void HTMLCanvas(HTMLInfo li, HTMLEnv env, MLElement p) {
 		cd->width, cd->height,
 		DefaultDepth(li->dpy, screen));
 	cd->gc = XCreateGC(li->dpy, cd->pixmap, 0, NULL);
+	{
+		XWindowAttributes xwa;
+		XGetWindowAttributes(li->dpy, li->win, &xwa);
+		XRenderPictFormat *fmt = XRenderFindVisualFormat(li->dpy, xwa.visual);
+		if (fmt) {
+			XRenderPictureAttributes pa;
+			pa.poly_edge = PolyEdgeSmooth;
+			pa.poly_mode = PolyModeImprecise;
+			cd->picture = XRenderCreatePicture(li->dpy, cd->pixmap, fmt,
+				CPPolyEdge | CPPolyMode, &pa);
+		}
+	}
+
 	if (li->is_repainting && g_saved_canvas_pixmap != None &&
 		g_saved_canvas_w == cd->width && g_saved_canvas_h == cd->height) {
 		XCopyArea(li->dpy, g_saved_canvas_pixmap, cd->pixmap, cd->gc,
@@ -605,14 +624,31 @@ void HTMLCanvasResize(int w, int h) {
 
 	li = cd->li;
 	screen = DefaultScreen(li->dpy);
+
+	if (cd->picture != None) {
+		XRenderFreePicture(li->dpy, cd->picture);
+		cd->picture = None;
+	}
+
 	if (cd->pixmap != None)
 		XFreePixmap(li->dpy, cd->pixmap);
 
 	cd->width = (unsigned int)w;
 	cd->height = (unsigned int)h;
-	cd->pixmap = XCreatePixmap(li->dpy, li->win,
-		cd->width, cd->height,
+	cd->pixmap = XCreatePixmap(li->dpy, li->win, cd->width, cd->height,
 		DefaultDepth(li->dpy, screen));
+	{
+		XWindowAttributes xwa;
+		XGetWindowAttributes(li->dpy, li->win, &xwa);
+		XRenderPictFormat *fmt = XRenderFindVisualFormat(li->dpy, xwa.visual);
+		if (fmt) {
+			XRenderPictureAttributes pa;
+			pa.poly_edge = PolyEdgeSmooth;
+			pa.poly_mode = PolyModeImprecise;
+			cd->picture = XRenderCreatePicture(li->dpy, cd->pixmap, fmt,
+				CPPolyEdge | CPPolyMode, &pa);
+		}
+	}
 	XSetForeground(li->dpy, cd->gc, WhitePixel(li->dpy, screen));
 	XFillRectangle(li->dpy, cd->pixmap, cd->gc, 0, 0, cd->width, cd->height);
 
@@ -643,6 +679,46 @@ void HTMLCanvasFillPolygon(XPoint *pts, int npts, const char *color_str) {
 
 	if (cd == NULL || cd->pixmap == None || npts < 3)
 		return;
+
+	if (cd->picture != None && npts <= 256) {
+		Display *dpy = cd->li->dpy;
+		XColor xc;
+		uint16_t alpha = 0xFFFF;
+		if (color_str && strncasecmp(color_str, "rgba(", 5) == 0) {
+			int r = 0, g = 0, b = 0;
+			double a = 1.0;
+			if (sscanf(color_str + 5, "%d , %d , %d , %lf", &r, &g, &b, &a) == 4) {
+				if (a < 0.0) a = 0.0;
+				if (a > 1.0) a = 1.0;
+				alpha = (uint16_t)(a * 65535.0);
+				xc.red = (uint16_t)((r * 257 * alpha) / 65535);
+				xc.green = (uint16_t)((g * 257 * alpha) / 65535);
+				xc.blue = (uint16_t)((b * 257 * alpha) / 65535);
+			}
+		} else {
+			if (color_str && GUIGetNamedColor(cd->li->wd, (char *)color_str, &pixel) == 0)
+				xc.pixel = pixel;
+			else
+				xc.pixel = cd->li->fg;
+			XQueryColor(dpy, DefaultColormap(dpy, DefaultScreen(dpy)), &xc);
+		}
+		XRenderColor col = {xc.red, xc.green, xc.blue, alpha};
+		Picture brush = CreateSolidBrush(dpy, cd->pixmap, &col);
+		XRenderPictFormat *a8 = XRenderFindStandardFormat(dpy, PictStandardA8);
+		if (brush != None && a8) {
+			XPointDouble dpts[256];
+			int i;
+			for (i = 0; i < npts; i++) {
+				dpts[i].x = (double)pts[i].x;
+				dpts[i].y = (double)pts[i].y;
+			}
+			XRenderCompositeDoublePoly(dpy, PictOpOver, brush, cd->picture,
+				a8, 0, 0, 0, 0, dpts, npts, WindingRule);
+			XRenderFreePicture(dpy, brush);
+			return;
+		}
+		if (brush != None) XRenderFreePicture(dpy, brush);
+	}
 
 	if (color_str && GUIGetNamedColor(cd->li->wd, (char *)color_str, &pixel) == 0)
 		XSetForeground(cd->li->dpy, cd->gc, pixel);
@@ -724,26 +800,47 @@ void HTMLCanvasIgnoreData(HTMLInfo li, HTMLEnv env, MLElement p) {
 
 typedef struct {
 	Pixmap       pixmap;
+	Picture      src_pic;
+	Picture      dst_pic;
 	unsigned int width;
 	unsigned int height;
 } HTMLSVGData;
 
 static void DestroyInlineSVG(HTMLInfo li, HTMLBox box) {
 	HTMLSVGData *sd = (HTMLSVGData *)box->closure;
-	if (sd && sd->pixmap != None && li && li->dpy) {
-		XFreePixmap(li->dpy, sd->pixmap);
-		sd->pixmap = None;
+	if (sd && li && li->dpy) {
+		if (sd->src_pic != None) {
+			XRenderFreePicture(li->dpy, sd->src_pic);
+			sd->src_pic = None;
+		}
+		if (sd->dst_pic != None) {
+			XRenderFreePicture(li->dpy, sd->dst_pic);
+			sd->dst_pic = None;
+		}
+		if (sd->pixmap != None) {
+			XFreePixmap(li->dpy, sd->pixmap);
+			sd->pixmap = None;
+		}
 	}
 }
 
 static void RenderInlineSVG(HTMLInfo li, HTMLBox box, Region r) {
 	HTMLSVGData *sd = (HTMLSVGData *)box->closure;
 	(void)r;
-	if (!sd || sd->pixmap == None || !li || !li->dpy || li->win == None)
+	if (!sd || sd->src_pic == None || !li || !li->dpy || li->win == None)
 		return;
 
-	XCopyArea(li->dpy, sd->pixmap, li->win, li->gc,
-		0, 0, sd->width, sd->height, box->x, box->y);
+	if (sd->dst_pic == None) {
+		XWindowAttributes xwa;
+		XGetWindowAttributes(li->dpy, li->win, &xwa);
+		XRenderPictFormat *wfmt = XRenderFindVisualFormat(li->dpy, xwa.visual);
+		if (wfmt)
+			sd->dst_pic = XRenderCreatePicture(li->dpy, li->win, wfmt, 0, NULL);
+	}
+	if (sd->dst_pic != None) {
+		XRenderComposite(li->dpy, PictOpOver, sd->src_pic, None, sd->dst_pic,
+			0, 0, 0, 0, box->x, box->y, sd->width, sd->height);
+	}
 }
 
 void HTMLSvgData(HTMLInfo li, HTMLEnv env, MLElement p) {
@@ -765,41 +862,56 @@ void HTMLSvgData(HTMLInfo li, HTMLEnv env, MLElement p) {
 		return;
 	}
 
-	int x, y, screen = DefaultScreen(li->dpy);
-	int depth = DefaultDepth(li->dpy, screen);
-	Visual *vis = DefaultVisual(li->dpy, screen);
-
-	XImage *xi = XCreateImage(li->dpy, vis, depth, ZPixmap, 0, NULL,
-		(unsigned int)w, (unsigned int)h, XBitmapPad(li->dpy), 0);
-	if (!xi) {
-		free(rgba);
-		return;
-	}
-	xi->data = (char *)malloc((size_t)xi->bytes_per_line * (size_t)h);
-	if (!xi->data) {
-		XDestroyImage(xi);
+	XRenderPictFormat *argb_fmt = XRenderFindStandardFormat(li->dpy, PictStandardARGB32);
+	if (!argb_fmt) {
 		free(rgba);
 		return;
 	}
 
-	for (y = 0; y < h; y++) {
-		for (x = 0; x < w; x++) {
-			unsigned char *px = rgba + (y * w + x) * 4;
-			unsigned int a = px[3];
-			unsigned int r = (px[0] * a + 255 * (255 - a)) / 255;
-			unsigned int g = (px[1] * a + 255 * (255 - a)) / 255;
-			unsigned int b = (px[2] * a + 255 * (255 - a)) / 255;
-			XPutPixel(xi, x, y, (r << 16) | (g << 8) | b);
-		}
+	size_t npixels = (size_t)w * (size_t)h;
+	uint32_t *premul = (uint32_t *)malloc(npixels * sizeof(uint32_t));
+	if (!premul) {
+		free(rgba);
+		return;
+	}
+
+	size_t i;
+	for (i = 0; i < npixels; i++) {
+		uint32_t r = rgba[i * 4 + 0];
+		uint32_t g = rgba[i * 4 + 1];
+		uint32_t b = rgba[i * 4 + 2];
+		uint32_t a = rgba[i * 4 + 3];
+		if (a == 0) premul[i] = 0;
+		else if (a == 255) premul[i] = (0xFFU << 24) | (r << 16) | (g << 8) | b;
+		else premul[i] = (a << 24) | (((r * a + 127U) / 255U) << 16) |
+			(((g * a + 127U) / 255U) << 8) | ((b * a + 127U) / 255U);
 	}
 	free(rgba);
 
-	Pixmap pm = XCreatePixmap(li->dpy, li->win, (unsigned int)w, (unsigned int)h, depth);
-	XPutImage(li->dpy, pm, li->gc, xi, 0, 0, 0, 0, (unsigned int)w, (unsigned int)h);
+	int screen = DefaultScreen(li->dpy);
+	XVisualInfo vinfo;
+	Visual *vis = DefaultVisual(li->dpy, screen);
+	if (XMatchVisualInfo(li->dpy, screen, 32, TrueColor, &vinfo))
+		vis = vinfo.visual;
+
+	Pixmap pm = XCreatePixmap(li->dpy, RootWindow(li->dpy, screen), (unsigned int)w, (unsigned int)h, 32);
+	XImage *xi = XCreateImage(li->dpy, vis, 32, ZPixmap, 0,
+		(char *)premul, (unsigned int)w, (unsigned int)h, 32, 0);
+	if (!xi) {
+		free(premul);
+		XFreePixmap(li->dpy, pm);
+		return;
+	}
+
+	GC gc = XCreateGC(li->dpy, pm, 0, NULL);
+	XPutImage(li->dpy, pm, gc, xi, 0, 0, 0, 0, (unsigned int)w, (unsigned int)h);
+	XFreeGC(li->dpy, gc);
 	XDestroyImage(xi);
 
 	HTMLSVGData *sd = (HTMLSVGData *)MPCGet(li->mp, sizeof(HTMLSVGData));
 	sd->pixmap = pm;
+	sd->src_pic = XRenderCreatePicture(li->dpy, pm, argb_fmt, 0, NULL);
+	sd->dst_pic = None;
 	sd->width = (unsigned int)w;
 	sd->height = (unsigned int)h;
 

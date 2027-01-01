@@ -24,6 +24,7 @@ struct BowContextP {
 	Widget www;
 	Widget open;
 	Widget back;
+	Widget forward;
 	Widget reload;
 	Widget cancel;
 	Widget quit;
@@ -42,6 +43,9 @@ struct BowContextP {
 	Widget help;
 	Widget bookmark;
 	Widget find;
+
+	bool   loading;
+	char *hover_url;
 
 	BowStack       tstack;  /* top stack */
 	BowStack       cstack;  /* current stack */
@@ -140,6 +144,7 @@ void HeadCreate(BowResources, BowRequest *,
 void HeadDestroy(BowContext);
 void HeadPrintMessage(BowContext, char *);
 void HeadPrintURL(BowContext, char *);
+void HeadUpdateNavState(BowContext, bool loading, bool can_back, bool can_forward);
 
 Widget CreateDialog(Widget, char *,	void (*)(), void (*)(), void (*)(), XtPointer);
 Widget GetDialogWidget(Widget);

@@ -1891,6 +1891,13 @@ static void ats_wheel_event_eh(Widget w, XtPointer client, XEvent *ev, Boolean *
 	if (!w || !ev || ev->type != ButtonPress) return;
 	if (ev->xbutton.button != Button4 && ev->xbutton.button != Button5) return;
 
+	/* Let WWW widget handle its own wheel translations */
+	if (XtParent(w) && XtParent(XtParent(w)) &&
+		strcmp(XtName(w), "child") == 0 &&
+		strcmp(XtName(XtParent(w)), "clip") == 0) {
+		return;
+	}
+
 	int dir = (ev->xbutton.button == Button4) ? -1 : 1;
 
 	/* Walk up to the nearest enclosing Viewport and scroll it smoothly */

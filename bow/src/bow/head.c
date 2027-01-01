@@ -6,6 +6,7 @@
 static void Quit(Widget, XtPointer, XtPointer);
 static void Back(Widget, XtPointer, XtPointer);
 static void Reload(Widget, XtPointer, XtPointer);
+static void Forward(Widget, XtPointer, XtPointer);
 static void Cancel(Widget, XtPointer, XtPointer);
 static void Home(Widget, XtPointer, XtPointer);
 static void Dup(Widget, XtPointer, XtPointer);
@@ -24,6 +25,7 @@ static void Open(Widget, XtPointer, XtPointer);
 static void OFind(Widget, XtPointer, XtPointer);
 static void DFind(Widget, XtPointer, XtPointer);
 static void Find(Widget, XtPointer, XtPointer);
+static void OFindPrev(Widget, XtPointer, XtPointer);
 
 static void HeadLayoutToolbar(BowContext wc) {
 	Widget nav, *children = NULL;
@@ -75,6 +77,94 @@ static void ToolbarResizeEH(Widget w, XtPointer closure, XEvent *event, Boolean 
 	}
 }
 
+static void HeadFocusURLBar(BowContext wc) {
+	char *cur;
+	int len;
+
+	if (!wc || !wc->url)
+		return;
+
+	XtSetKeyboardFocus(wc->toplevel, wc->url);
+	if (XtIsRealized(wc->url))
+		XSetInputFocus(XtDisplay(wc->url), XtWindow(wc->url), RevertToParent, CurrentTime);
+
+	cur = TextFieldGetString(wc->url);
+	len = cur ? (int)strlen(cur) : 0;
+	XtVaSetValues(wc->url,
+		XtNdisplayCaret, True,
+		XtNinsertPosition, len,
+		NULL);
+	if (len > 0)
+		TextFieldSetSelection(wc->url, 0, len, CurrentTime);
+	XtFree(cur);
+}
+
+static void URLBarClickEH(Widget w, XtPointer closure, XEvent *event, Boolean *cont) {
+	BowContext wc = (BowContext)closure;
+	(void)w;
+	(void)cont;
+
+	if (!wc || !wc->url || event->type != ButtonPress || event->xbutton.button != Button1)
+		return;
+
+	/* Select entire URL on first focus click so typing immediately replaces it */
+	if (XtGetKeyboardFocusWidget(wc->toplevel) != wc->url) {
+		HeadFocusURLBar(wc);
+	}
+}
+
+static void URLBarKeyEH(Widget w, XtPointer closure, XEvent *event, Boolean *cont) {
+	BowContext wc = (BowContext)closure;
+	KeySym ks;
+	char buf[8];
+
+	if (!wc || event->type != KeyPress)
+		return;
+
+	XLookupString(&event->xkey, buf, sizeof(buf), &ks, NULL);
+
+	/* Ctrl+L focuses & selects the URL bar from anywhere in the window */
+	if ((event->xkey.state & ControlMask) && (ks == XK_l || ks == XK_L)) {
+		HeadFocusURLBar(wc);
+		if (cont) *cont = False;
+		return;
+	}
+
+	/* Ctrl+F opens in-page Find dialog */
+	if ((event->xkey.state & ControlMask) && (ks == XK_f || ks == XK_F)) {
+		Find(w, (XtPointer)wc, NULL);
+		if (cont) *cont = False;
+		return;
+	}
+
+	/* Escape inside URL bar restores current page URL and returns focus to WWW */
+	if (w == wc->url && ks == XK_Escape) {
+		char *cur = StackGetCurrentURL(wc->tstack);
+		if (cur)
+			TextFieldSetString(wc->url, cur);
+		XtVaSetValues(wc->url, XtNdisplayCaret, False, NULL);
+		if (wc->www) {
+			Widget draw_w = WWWGetDrawWidget(wc->www);
+			if (draw_w) {
+				XtSetKeyboardFocus(wc->toplevel, draw_w);
+				if (XtIsRealized(draw_w))
+					XSetInputFocus(XtDisplay(draw_w), XtWindow(draw_w), RevertToParent, CurrentTime);
+			}
+		}
+		if (cont) *cont = False;
+	}
+}
+
+static void DrawLeaveEH(Widget w, XtPointer closure, XEvent *event, Boolean *cont) {
+	BowContext wc = (BowContext)closure;
+	(void)w;
+	(void)cont;
+
+	if (wc && event->type == LeaveNotify && wc->hover_url != NULL) {
+		HeadPrintMessage(wc, "");
+	}
+}
+
 /*
  * HeadCreate
  *
@@ -93,7 +183,7 @@ static void CreateWidgets(BowContext wc) {
  * If `webview`, no menus, show toolbar `buttons` only if set.
  */
 	if (wc->athena->webview_set) {
-		wc->athena->grid = ats_gridthree_set(wc->toplevel, (wc->athena->web->showtoolbar ? 20 : 0), 10);
+		wc->athena->grid = ats_gridthree_set(wc->toplevel, (wc->athena->web->showtoolbar ? 20 : 0), 20);
 	} else {
 		tool_row = 1;
 		wc->athena->toolheight = 20;
@@ -131,11 +221,16 @@ static void CreateWidgets(BowContext wc) {
 	if (!wc->athena->webview_set || wc->athena->web->showtoolbar) {
 		box = ats_navigation_set(paned, tool_row);
 		wc->athena->app->app_data = (void *)wc;
-		ats_toolbar_set(wc->athena, box, Home, NULL, "Home", false);
-		ats_toolbar_set(wc->athena, box, Back, NULL, "<", false);
-		//toolcmd = ats_toolbar_set(wc->athena, box, cb_forward, NULL, ">", false);
-		ats_toolbar_set(wc->athena, box, Reload, NULL, "<>", false);
-		form = ats_toolbar_set(wc->athena, box, Cancel, NULL, "Stop", false);
+		wc->home = ats_toolbar_set(wc->athena, box, Home, NULL, "Home", false);
+		wc->back = ats_toolbar_set(wc->athena, box, Back, NULL, "<", false);
+		wc->forward = ats_toolbar_set(wc->athena, box, Forward, NULL, ">", false);
+		wc->reload = ats_toolbar_set(wc->athena, box, Reload, NULL, "<>", false);
+		wc->cancel = ats_toolbar_set(wc->athena, box, Cancel, NULL, "Stop", false);
+		form = wc->cancel;
+
+		XtSetSensitive(wc->back, False);
+		XtSetSensitive(wc->forward, False);
+		XtSetSensitive(wc->cancel, False);
 
 		/*
 		 * URL pane
@@ -151,6 +246,8 @@ static void CreateWidgets(BowContext wc) {
 		form = ats_toolbar_set(wc->athena, box, Go, NULL, "Go", false);
 		ats_alignfield(form, wc->url, false);
 		XtAddEventHandler(box, StructureNotifyMask, False, ToolbarResizeEH, (XtPointer)wc);
+		XtAddEventHandler(wc->url, ButtonPressMask, False, URLBarClickEH, (XtPointer)wc);
+		XtAddEventHandler(wc->url, KeyPressMask, False, URLBarKeyEH, (XtPointer)wc);
 		XtOverrideTranslations(wc->url, XtParseTranslationTable("<Key>Return: ReturnAction()"));
 	}
 
@@ -168,12 +265,36 @@ static void CreateWidgets(BowContext wc) {
 	paned = ats_viewport_set(box, 0, false, false);
 	wc->tstack = StackCreateToplevel(wc, paned);
 	XtRealizeWidget(wc->toplevel);
+	XtAddEventHandler(wc->toplevel, KeyPressMask, False, URLBarKeyEH, (XtPointer)wc);
 	wc->athena->win = XtWindow(wc->toplevel);
 	wc->athena->app->app_data = wc->toplevel;
 	wc->athena->app->wnd = paned;
 	wc->athena->app->name = wc->athena->title;
 	wc->athena->web->priv.ats = wc->athena;
 	wc->athena->web->priv.context = wc;
+
+	/* Route keyboard events (PageUp/PageDown/Arrows/Space) to the WWW draw widget */
+	{
+		Widget clip = XtNameToWidget(paned, "clip");
+		Widget www_w = clip ? XtNameToWidget(clip, "www") : NULL;
+		if (!www_w && clip && XtIsComposite(clip)) {
+			WidgetList ch = NULL;
+			Cardinal n = 0;
+			XtVaGetValues(clip, XtNchildren, &ch, XtNnumChildren, &n, NULL);
+			if (n > 0) www_w = ch[0];
+		}
+
+		if (www_w) {
+			Widget draw_w = WWWGetDrawWidget(www_w);
+			if (draw_w) {
+				XtSetKeyboardFocus(wc->toplevel, draw_w);
+				XtAddEventHandler(draw_w, LeaveWindowMask, False, DrawLeaveEH, (XtPointer)wc);
+			}
+		}
+
+		wc->www = www_w;
+	}
+
 	if (!wc->athena->webview_set || wc->athena->web->showtoolbar)
 		HeadLayoutToolbar(wc);
 
@@ -189,6 +310,8 @@ void HeadDestroy(BowContext wc) {
 	GListRemoveItem(wc->cres->heads, wc);
 	ats_t *ui = wc->athena;
 	ats_cancel(ui->topLevel);
+	free(wc->hover_url);
+	wc->hover_url = NULL;
 	MPDestroy(wc->mp);
 	BowRemoveReference(wc->cres);
 	ui->exited = 1;
@@ -270,6 +393,16 @@ static void Open(Widget w, XtPointer cldata, XtPointer cbdata) {
 static void Back(Widget w, XtPointer cldata, XtPointer cbdata) {
 	BowContext wc = (BowContext)cldata;
 	StackBack(wc->tstack);
+}
+
+/*
+ * Forward
+ */
+static void Forward(Widget w, XtPointer cldata, XtPointer cbdata) {
+	BowContext wc = (BowContext)cldata;
+	(void)w;
+	(void)cbdata;
+	StackForward(wc->tstack);
 }
 
 /*
@@ -434,27 +567,57 @@ static void Bookmark(Widget w, XtPointer cldata, XtPointer cbdata) {
 		BookmarkShow(wc->cres->bc);
 }
 
-/*
- * OFind
- */
-static void OFind(Widget w, XtPointer cldata, XtPointer cbdata) {
-	BowContext wc = (BowContext)cldata;
+static void HeadRunFind(BowContext wc, int mode) {
 	char *str;
+	int hit;
+	char status[128];
 
-	if ((str = XawDialogGetValueString(GetDialogWidget(wc->findpop))) == NULL) {
+	if (!wc || !wc->findpop)
+		return;
+
+	str = XawDialogGetValueString(GetDialogWidget(wc->findpop));
+	if (str == NULL || str[0] == '\0') {
+		HeadPrintMessage(wc, "Enter search text.");
 		return;
 	}
 
-	RenderSearch(StackToRender(wc->tstack), str, 0);
-
-	XtPopdown(wc->findpop);
+	hit = RenderSearch(StackToRender(wc->tstack), str, mode);
+	if (hit > 0) {
+		snprintf(status, sizeof(status), "Match #%d: \"%s\"", hit, str);
+		HeadPrintMessage(wc, status);
+	} else {
+		snprintf(status, sizeof(status), "Not found: \"%s\"", str);
+		HeadPrintMessage(wc, status);
+	}
 }
 
 /*
- * DFind
+ * OFind (Next match)
+ */
+static void OFind(Widget w, XtPointer cldata, XtPointer cbdata) {
+	(void)w;
+	(void)cbdata;
+	HeadRunFind((BowContext)cldata, 0);
+}
+
+/*
+ * OFindPrev (Previous match)
+ */
+static void OFindPrev(Widget w, XtPointer cldata, XtPointer cbdata) {
+	(void)w;
+	(void)cbdata;
+	HeadRunFind((BowContext)cldata, 1);
+}
+
+/*
+ * DFind (Dismiss search dialog and clear match highlight)
  */
 static void DFind(Widget w, XtPointer cldata, XtPointer cbdata) {
 	BowContext wc = (BowContext)cldata;
+	(void)cbdata;
+
+	RenderSearch(StackToRender(wc->tstack), NULL, -1);
+	HeadPrintMessage(wc, "");
 	ats_display_top(w, wc->toplevel, wc->findpop, true);
 	XtPopdown(wc->findpop);
 }
@@ -464,12 +627,27 @@ static void DFind(Widget w, XtPointer cldata, XtPointer cbdata) {
  */
 static void Find(Widget w, XtPointer cldata, XtPointer cbdata) {
 	BowContext wc = (BowContext)cldata;
+	(void)w;
+	(void)cbdata;
 
 	if (wc->findpop == NULL) {
-		wc->findpop = CreateDialog(wc->toplevel, "Search",
-			OFind, DFind, OFind, (XtPointer)wc);
+		Widget dw;
+		wc->findpop = ats_modalwindow_set(wc->toplevel, "Search");
+		dw = ats_dialogwindow_set(wc->findpop, "dialog", ATHENA_COLOR, "Find in Page", "");
+		XawDialogAddButton(dw, "next", OFind, (XtPointer)wc);
+		XawDialogAddButton(dw, "prev", OFindPrev, (XtPointer)wc);
+		XawDialogAddButton(dw, "clear", ClearDialogValue, (XtPointer)wc);
+		XawDialogAddButton(dw, "dismiss", DFind, (XtPointer)wc);
+		XtRealizeWidget(wc->findpop);
+		ats_display_top(wc->findpop, wc->toplevel, wc->findpop, false);
 	}
 	XtPopup(wc->findpop, XtGrabNone);
+	Widget val = XtNameToWidget(GetDialogWidget(wc->findpop), "value");
+	if (val) {
+		XtSetKeyboardFocus(wc->findpop, val);
+		if (XtIsRealized(val))
+			XSetInputFocus(XtDisplay(val), XtWindow(val), RevertToParent, CurrentTime);
+	}
 }
 
 /*
@@ -570,19 +748,85 @@ void HeadCreate(BowResources cres, BowRequest *first, BowRequest *lastresort) {
 	StackOpen(wc->tstack, wr);
 }
 
+void HeadUpdateNavState(BowContext wc, bool loading, bool can_back, bool can_forward) {
+	if (!wc)
+		return;
+
+	wc->loading = loading;
+
+	if (wc->back)
+		XtSetSensitive(wc->back, can_back ? True : False);
+	if (wc->forward)
+		XtSetSensitive(wc->forward, can_forward ? True : False);
+	if (wc->cancel)
+		XtSetSensitive(wc->cancel, loading ? True : False);
+	if (wc->reload) {
+		XtSetSensitive(wc->reload, loading ? False : True);
+		XtVaSetValues(wc->reload, XtNlabel, loading ? "..." : "<>", NULL);
+	}
+}
+
+static bool IsLoaderStatus(const char *msg) {
+	if (!msg || msg[0] == '\0')
+		return true;
+	return (strcmp(msg, "Done") == 0 ||
+		strcmp(msg, "Stopped.") == 0 ||
+		strcmp(msg, "Invalid URL.") == 0 ||
+		strncmp(msg, "Loading", 7) == 0 ||
+		strncmp(msg, "Connecting", 10) == 0 ||
+		strncmp(msg, "Reading", 7) == 0 ||
+		strncmp(msg, "Resolving", 9) == 0 ||
+		strncmp(msg, "Transferring", 12) == 0);
+}
+
 /*
  * HeadPrintMessage
+ *
+ * Shows link hover previews cleanly in the status bar without letting
+ * background loader messages overwrite an active hovered URL.
  */
 void HeadPrintMessage(BowContext wc, char *message) {
-	if (message == NULL) message = "";
-	TextFieldSetString(wc->message, message);
+	if (!wc || !wc->message)
+		return;
+
+	if (message == NULL)
+		message = "";
+
+	/* Pointer left link: restore loading status or idle status bar */
+	if (message[0] == '\0') {
+		if (wc->hover_url != NULL) {
+			free(wc->hover_url);
+			wc->hover_url = NULL;
+			TextFieldSetString(wc->message, wc->loading ? "Loading..." : "");
+		}
+		return;
+	}
+
+	/* Keep hovered link visible if a background loader message arrives mid-hover */
+	if (IsLoaderStatus(message)) {
+		if (wc->hover_url == NULL)
+			TextFieldSetString(wc->message, message);
+		return;
+	}
+
+	/* Link preview URL (from HTMLPrintAnchor) */
+	if (wc->hover_url == NULL || strcmp(wc->hover_url, message) != 0) {
+		free(wc->hover_url);
+		wc->hover_url = strdup(message);
+		TextFieldSetString(wc->message, wc->hover_url);
+	}
 }
 
 /*
  * HeadPrintURL
  */
 void HeadPrintURL(BowContext wc, char *url) {
-	if (url == NULL) url = "";
-	if (wc->url)
+	if (!wc)
+		return;
+	if (url == NULL)
+		url = "";
+	if (wc->url) {
 		TextFieldSetString(wc->url, url);
+		XtVaSetValues(wc->url, XtNdisplayCaret, False, NULL);
+	}
 }
